@@ -69,7 +69,8 @@ class _VisibleHtmlParser(HTMLParser):
         self._skip_depth = 0
         self._in_title = False
         self._title_parts: list[str] = []
-        self._text_parts: list[str] = []
+        self._text_blocks: list[str] = []
+        self._current_fragments: list[str] = []
 
     @property
     def title(self) -> str | None:
@@ -78,7 +79,8 @@ class _VisibleHtmlParser(HTMLParser):
 
     @property
     def text(self) -> str:
-        return normalize_text("\n".join(self._text_parts)) if self._text_parts else ""
+        self._flush_text_block()
+        return normalize_text("\n".join(self._text_blocks)) if self._text_blocks else ""
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         del attrs
@@ -98,7 +100,7 @@ class _VisibleHtmlParser(HTMLParser):
             self._skip_depth -= 1
             return
         if lowered in _BLOCK_TAGS:
-            self._text_parts.append("\n")
+            self._flush_text_block()
 
     def handle_data(self, data: str) -> None:
         if self._in_title:
@@ -109,7 +111,13 @@ class _VisibleHtmlParser(HTMLParser):
             return
         stripped = data.strip()
         if stripped:
-            self._text_parts.append(stripped)
+            self._current_fragments.append(stripped)
+
+    def _flush_text_block(self) -> None:
+        if not self._current_fragments:
+            return
+        self._text_blocks.append(" ".join(self._current_fragments))
+        self._current_fragments.clear()
 
 
 def extract_input(selected_input: SelectedInput, *, temp_dir: str | Path) -> ExtractedContent:
@@ -173,7 +181,7 @@ def _extract_attachment(attachment: AttachmentRef, working_dir: Path) -> Extract
     local_path = _download_attachment(download_url, working_dir, filename)
     try:
         if suffix in _TEXT_SUFFIXES:
-            text = local_path.read_text(encoding="utf-8")
+            text = _read_utf8_text_attachment(local_path)
             return _ensure_text(
                 text=text,
                 content_type="text",
@@ -189,10 +197,14 @@ def _extract_attachment(attachment: AttachmentRef, working_dir: Path) -> Extract
         if suffix == ".xlsx":
             return _with_cleanup(_extract_xlsx(local_path), local_path)
         return _with_cleanup(_extract_image_ocr(local_path), local_path)
-    except Exception:
+    except (NeedsInputError, RetryableProcessingError, PermanentProcessingError):
         local_path.unlink(missing_ok=True)
         _remove_dir_if_empty(working_dir)
         raise
+    except Exception as exc:
+        local_path.unlink(missing_ok=True)
+        _remove_dir_if_empty(working_dir)
+        raise _parser_failure("attachment", exc) from exc
 
 
 def _download_attachment(download_url: str, working_dir: Path, filename: str) -> Path:
@@ -226,8 +238,11 @@ def _extract_pdf(path: Path) -> ExtractedContent:
     except ImportError as exc:
         raise PermanentProcessingError("pdf extraction dependency is unavailable") from exc
 
-    reader = PdfReader(str(path))
-    text = "\n".join(page.extract_text() or "" for page in reader.pages)
+    try:
+        reader = PdfReader(str(path))
+        text = "\n".join(page.extract_text() or "" for page in reader.pages)
+    except Exception as exc:
+        raise _parser_failure("pdf", exc) from exc
     return _ensure_text(
         text=text,
         content_type="pdf",
@@ -242,11 +257,14 @@ def _extract_docx(path: Path) -> ExtractedContent:
     except ImportError as exc:
         raise PermanentProcessingError("docx extraction dependency is unavailable") from exc
 
-    document = Document(str(path))
-    parts = [paragraph.text for paragraph in document.paragraphs]
-    for table in document.tables:
-        for row in table.rows:
-            parts.append("\t".join(cell.text for cell in row.cells))
+    try:
+        document = Document(str(path))
+        parts = [paragraph.text for paragraph in document.paragraphs]
+        for table in document.tables:
+            for row in table.rows:
+                parts.append("\t".join(cell.text for cell in row.cells))
+    except Exception as exc:
+        raise _parser_failure("docx", exc) from exc
     return _ensure_text(
         text="\n".join(parts),
         content_type="docx",
@@ -261,14 +279,21 @@ def _extract_xlsx(path: Path) -> ExtractedContent:
     except ImportError as exc:
         raise PermanentProcessingError("xlsx extraction dependency is unavailable") from exc
 
-    workbook = load_workbook(path, read_only=True, data_only=True)
-    parts: list[str] = []
-    for sheet in workbook.worksheets:
-        parts.append(sheet.title)
-        for row in sheet.iter_rows(values_only=True):
-            values = [str(value) for value in row if value is not None and str(value).strip()]
-            if values:
-                parts.append("\t".join(values))
+    workbook = None
+    try:
+        workbook = load_workbook(path, read_only=True, data_only=True)
+        parts: list[str] = []
+        for sheet in workbook.worksheets:
+            parts.append(sheet.title)
+            for row in sheet.iter_rows(values_only=True):
+                values = [str(value) for value in row if value is not None and str(value).strip()]
+                if values:
+                    parts.append("\t".join(values))
+    except Exception as exc:
+        raise _parser_failure("xlsx", exc) from exc
+    finally:
+        if workbook is not None:
+            workbook.close()
     return _ensure_text(
         text="\n".join(parts),
         content_type="xlsx",
@@ -287,8 +312,11 @@ def _extract_image_ocr(path: Path) -> ExtractedContent:
     if which("tesseract") is None:
         raise PermanentProcessingError("tesseract executable is unavailable")
 
-    with Image.open(path) as image:
-        text = pytesseract.image_to_string(image)
+    try:
+        with Image.open(path) as image:
+            text = pytesseract.image_to_string(image)
+    except Exception as exc:
+        raise _parser_failure("image OCR", exc) from exc
 
     return _ensure_text(
         text=text,
@@ -360,3 +388,14 @@ def _remove_dir_if_empty(path: Path) -> None:
         path.rmdir()
     except OSError:
         pass
+
+
+def _read_utf8_text_attachment(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except Exception as exc:
+        raise _parser_failure("text", exc) from exc
+
+
+def _parser_failure(source_type: str, exc: Exception) -> PermanentProcessingError:
+    return PermanentProcessingError(f"failed to parse {source_type} content")

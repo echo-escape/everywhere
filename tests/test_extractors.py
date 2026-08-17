@@ -1,9 +1,11 @@
 from pathlib import Path
+import sys
+import types
 
 import pytest
 
 from knowledge_worker.domain import AttachmentRef, SelectedInput
-from knowledge_worker.errors import NeedsInputError, RetryableProcessingError
+from knowledge_worker.errors import NeedsInputError, PermanentProcessingError, RetryableProcessingError
 from knowledge_worker.extractors import extract_input
 
 
@@ -32,6 +34,23 @@ def test_link_extractor_reads_html_title_and_visible_text(tmp_path):
     assert result.title_hint == "Fixture Page"
     assert result.text == "Fixture heading\nFirst paragraph.\nSecond paragraph."
     assert result.cleanup_paths == ()
+
+
+def test_link_extractor_keeps_inline_markup_in_one_text_flow(tmp_path):
+    inline_html = tmp_path / "inline.html"
+    inline_html.write_text(
+        "<html><head><title>Inline</title></head><body><p>Hello <em>world</em> again.</p></body></html>",
+        encoding="utf-8",
+    )
+
+    result = extract_input(
+        SelectedInput(kind="link", value=inline_html.as_uri()),
+        temp_dir=tmp_path,
+    )
+
+    assert result.content_type == "html"
+    assert result.title_hint == "Inline"
+    assert result.text == "Hello world again."
 
 
 def test_attachment_downloads_to_temp_dir_and_extracts_plain_text(tmp_path):
@@ -107,4 +126,59 @@ def test_download_failures_are_retryable_and_do_not_leak_full_source_url(tmp_pat
 
     message = str(exc_info.value)
     assert "secret-source.txt" not in message
+    assert not work_dir.exists() or not any(work_dir.iterdir())
+
+
+def test_invalid_utf8_text_attachment_becomes_permanent_processing_error(tmp_path):
+    invalid_text = tmp_path / "invalid.txt"
+    invalid_text.write_bytes(b"\xff\xfe\xfdsecret-body")
+    work_dir = tmp_path / "work"
+
+    with pytest.raises(PermanentProcessingError) as exc_info:
+        extract_input(
+            SelectedInput(
+                kind="attachment",
+                value=AttachmentRef(name="invalid.txt", download_url=invalid_text.as_uri()),
+            ),
+            temp_dir=work_dir,
+        )
+
+    message = str(exc_info.value)
+    assert "secret-body" not in message
+    assert not work_dir.exists() or not any(work_dir.iterdir())
+
+
+def test_xlsx_parser_failures_are_permanent_and_close_the_workbook(tmp_path, monkeypatch):
+    workbook_state = {"closed": False}
+
+    class BrokenSheet:
+        title = "Sheet 1"
+
+        def iter_rows(self, values_only: bool = True):
+            assert values_only is True
+            raise ValueError("sheet parse failure")
+
+    class BrokenWorkbook:
+        worksheets = [BrokenSheet()]
+
+        def close(self):
+            workbook_state["closed"] = True
+
+    fake_openpyxl = types.SimpleNamespace(load_workbook=lambda *args, **kwargs: BrokenWorkbook())
+    monkeypatch.setitem(sys.modules, "openpyxl", fake_openpyxl)
+
+    xlsx_path = tmp_path / "broken.xlsx"
+    xlsx_path.write_bytes(b"not-a-real-xlsx")
+    work_dir = tmp_path / "work"
+
+    with pytest.raises(PermanentProcessingError, match="xlsx"):
+        extract_input(
+            SelectedInput(
+                kind="attachment",
+                value=AttachmentRef(name="broken.xlsx", download_url=xlsx_path.as_uri()),
+            ),
+            temp_dir=work_dir,
+        )
+
+    assert workbook_state["closed"] is True
     assert not work_dir.exists() or not any(work_dir.iterdir())
