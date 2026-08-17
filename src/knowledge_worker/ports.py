@@ -16,6 +16,11 @@ class KnowledgeRepository(Protocol):
     def list_due_records(self, *, now: datetime, limit: int) -> Sequence[KnowledgeRecord]:
         """Return records eligible for processing at the given time."""
 
+    def claim(
+        self, record_id: str, run_id: str, lock_time: datetime
+    ) -> KnowledgeRecord | None:
+        """Attempt to claim a record for processing; return None when not claimed."""
+
     def save_record(self, record: KnowledgeRecord) -> None:
         """Persist a record state transition."""
 

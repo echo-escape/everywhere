@@ -21,12 +21,31 @@ class FakeClock:
 
 
 class FakeRepository:
-    def __init__(self) -> None:
+    def __init__(self, *, claim_result: KnowledgeRecord | None | bool = True) -> None:
         self.saved_records: list[KnowledgeRecord] = []
+        self.claimed_records: list[KnowledgeRecord] = []
+        self.claim_calls: list[tuple[str, str, datetime]] = []
+        self._claim_result = claim_result
 
     def list_due_records(self, *, now: datetime, limit: int) -> list[KnowledgeRecord]:
         del now, limit
         return []
+
+    def claim(
+        self, record_id: str, run_id: str, lock_time: datetime
+    ) -> KnowledgeRecord | None:
+        self.claim_calls.append((record_id, run_id, lock_time))
+        if self._claim_result in {None, False}:
+            return None
+        claimed = replace(
+            self._claim_result if isinstance(self._claim_result, KnowledgeRecord) else KnowledgeRecord(id=record_id),
+            id=record_id,
+            status=Status.PROCESSING,
+            run_id=run_id,
+            lock_time=lock_time,
+        )
+        self.claimed_records.append(claimed)
+        return claimed
 
     def save_record(self, record: KnowledgeRecord) -> None:
         self.saved_records.append(record)
@@ -109,6 +128,32 @@ def _patch_extract(
     monkeypatch.setattr("knowledge_worker.processor.extract_input", fake_extract_input)
 
 
+def _record_with_previous_analysis(**overrides: object) -> KnowledgeRecord:
+    base = KnowledgeRecord(
+        id="rec_1",
+        text_excerpt="摘录",
+        status=Status.PENDING,
+        summary_zh="旧摘要",
+        key_points_zh=("旧要点",),
+        topic_tags_zh=("旧标签",),
+        follow_up_items_zh=("旧后续",),
+        limitations_zh="旧局限",
+        analyzed_at=datetime(2026, 8, 16, 12, 0, tzinfo=timezone.utc),
+        analysis_schema_version="old-schema",
+    )
+    return replace(base, **overrides)
+
+
+def _assert_analysis_fields_cleared(record: KnowledgeRecord) -> None:
+    assert record.summary_zh is None
+    assert record.key_points_zh == ()
+    assert record.topic_tags_zh == ()
+    assert record.follow_up_items_zh == ()
+    assert record.limitations_zh is None
+    assert record.analyzed_at is None
+    assert record.analysis_schema_version is None
+
+
 def test_ai_disabled_record_is_titled_and_never_calls_model(
     fake_repo: FakeRepository,
     fake_model: FakeModel,
@@ -134,10 +179,8 @@ def test_ai_disabled_record_is_titled_and_never_calls_model(
 
     assert outcome.status is Status.AI_SKIPPED
     assert fake_model.calls == 0
-    assert [saved.status for saved in fake_repo.saved_records] == [
-        Status.PROCESSING,
-        Status.AI_SKIPPED,
-    ]
+    assert fake_repo.claimed_records[0].status is Status.PROCESSING
+    assert [saved.status for saved in fake_repo.saved_records] == [Status.AI_SKIPPED]
     saved = fake_repo.saved_records[-1]
     assert saved.title == "手动标题"
     assert saved.text_excerpt == "摘录"
@@ -215,6 +258,7 @@ def test_retryable_error_sets_retry_waiting_and_preserves_input(
 
     assert outcome.status is Status.RETRY_WAITING
     assert outcome.retry_after == fake_clock.utcnow() + timedelta(seconds=300)
+    assert fake_repo.claimed_records[0].status is Status.PROCESSING
     saved = fake_repo.saved_records[-1]
     assert saved.status is Status.RETRY_WAITING
     assert saved.retry_count == 1
@@ -331,8 +375,8 @@ def test_stale_processing_lock_is_reclaimed_and_completed(
     )
 
     assert outcome.status is Status.COMPLETED
-    assert fake_repo.saved_records[0].status is Status.PROCESSING
-    assert fake_repo.saved_records[0].lock_time == fake_clock.utcnow()
+    assert fake_repo.claimed_records[0].status is Status.PROCESSING
+    assert fake_repo.claimed_records[0].lock_time == fake_clock.utcnow()
     assert fake_repo.saved_records[-1].status is Status.COMPLETED
     assert fake_model.calls == 1
 
@@ -418,3 +462,122 @@ def test_third_retryable_failure_becomes_failed(
     assert saved.status is Status.FAILED
     assert saved.retry_count == 3
     assert saved.retry_after is None
+
+
+def test_repository_claim_refusal_skips_processing_without_extraction_or_model_call(
+    fake_clock: FakeClock,
+    worker_config: WorkerConfig,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    fake_repo = FakeRepository(claim_result=None)
+    fake_model = FakeModel()
+
+    def fail_if_extracts(*args, **kwargs):
+        raise AssertionError("claim refusal must short-circuit before extraction")
+
+    monkeypatch.setattr("knowledge_worker.processor.extract_input", fail_if_extracts)
+    record = KnowledgeRecord(id="rec_1", text_excerpt="摘录", status=Status.PENDING)
+
+    outcome = process_record(
+        record,
+        fake_repo,
+        fake_model,
+        config=worker_config,
+        clock=fake_clock,
+    )
+
+    assert outcome.record == record
+    assert fake_repo.claim_calls == [("rec_1", fake_repo.claim_calls[0][1], fake_clock.utcnow())]
+    assert fake_repo.claimed_records == []
+    assert fake_repo.saved_records == []
+    assert fake_model.calls == 0
+
+
+def test_ai_skipped_clears_previous_analysis_fields(
+    fake_clock: FakeClock,
+    worker_config: WorkerConfig,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    fake_repo = FakeRepository()
+    fake_model = FakeModel()
+    _patch_extract(monkeypatch, title_hint="清理标题")
+    record = _record_with_previous_analysis(allow_ai=False)
+
+    outcome = process_record(
+        record,
+        fake_repo,
+        fake_model,
+        config=worker_config,
+        clock=fake_clock,
+    )
+
+    assert outcome.status is Status.AI_SKIPPED
+    saved = fake_repo.saved_records[-1]
+    _assert_analysis_fields_cleared(saved)
+
+
+def test_needs_input_clears_previous_analysis_fields(
+    fake_clock: FakeClock,
+    worker_config: WorkerConfig,
+):
+    fake_repo = FakeRepository()
+    fake_model = FakeModel()
+    record = _record_with_previous_analysis(text_excerpt=None, original_link=None, attachment=None)
+
+    outcome = process_record(
+        record,
+        fake_repo,
+        fake_model,
+        config=worker_config,
+        clock=fake_clock,
+    )
+
+    assert outcome.status is Status.NEEDS_INPUT
+    saved = fake_repo.saved_records[-1]
+    _assert_analysis_fields_cleared(saved)
+
+
+def test_retry_waiting_clears_previous_analysis_fields(
+    fake_clock: FakeClock,
+    worker_config: WorkerConfig,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    fake_repo = FakeRepository()
+    _patch_extract(monkeypatch)
+    failing_model = FakeModel(error=RetryableProcessingError("temporary dns failure"))
+    record = _record_with_previous_analysis()
+
+    outcome = process_record(
+        record,
+        fake_repo,
+        failing_model,
+        config=worker_config,
+        clock=fake_clock,
+    )
+
+    assert outcome.status is Status.RETRY_WAITING
+    saved = fake_repo.saved_records[-1]
+    _assert_analysis_fields_cleared(saved)
+
+
+def test_failed_clears_previous_analysis_fields(
+    fake_clock: FakeClock,
+    worker_config: WorkerConfig,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    fake_repo = FakeRepository()
+    _patch_extract(monkeypatch)
+    failing_model = FakeModel(error=PermanentProcessingError("temporary parse failure"))
+    record = _record_with_previous_analysis()
+
+    outcome = process_record(
+        record,
+        fake_repo,
+        failing_model,
+        config=worker_config,
+        clock=fake_clock,
+    )
+
+    assert outcome.status is Status.FAILED
+    saved = fake_repo.saved_records[-1]
+    _assert_analysis_fields_cleared(saved)

@@ -69,15 +69,18 @@ def process_record(
             return ProcessOutcome(record)
 
         if is_due(record, now) or is_stale_lock(record, now, stale_after):
+            run_id = uuid4().hex
+            claimed = repository.claim(record.id, run_id, now)
+            if not claimed:
+                return ProcessOutcome(record)
             current = replace(
                 record,
                 status=Status.PROCESSING,
-                run_id=uuid4().hex,
+                run_id=run_id,
                 lock_time=now,
-                retry_after=None,
-                error=None,
+                retry_after=claimed.retry_after,
+                error=claimed.error,
             )
-            repository.save_record(current)
 
         extracted = extract_input(
             selected_input,
@@ -119,13 +122,12 @@ def process_record(
 
         if not current.allow_ai:
             final = replace(
-                current,
+                _cleared_analysis_record(current),
                 status=Status.AI_SKIPPED,
                 run_id=None,
                 lock_time=None,
                 retry_after=None,
                 error=None,
-                analysis_schema_version=worker_config.analysis_schema_version,
             )
             repository.save_record(final)
             return ProcessOutcome(final)
@@ -154,7 +156,7 @@ def process_record(
         return ProcessOutcome(final)
     except NeedsInputError as exc:
         final = replace(
-            current,
+            _cleared_analysis_record(current),
             status=Status.NEEDS_INPUT,
             run_id=None,
             lock_time=None,
@@ -167,7 +169,7 @@ def process_record(
         attempt = current.retry_count + 1
         if attempt >= worker_config.max_retries:
             final = replace(
-                current,
+                _cleared_analysis_record(current),
                 status=Status.FAILED,
                 retry_count=attempt,
                 run_id=None,
@@ -177,7 +179,7 @@ def process_record(
             )
         else:
             final = replace(
-                current,
+                _cleared_analysis_record(current),
                 status=Status.RETRY_WAITING,
                 retry_count=attempt,
                 run_id=None,
@@ -189,7 +191,7 @@ def process_record(
         return ProcessOutcome(final)
     except PermanentProcessingError as exc:
         final = replace(
-            current,
+            _cleared_analysis_record(current),
             status=Status.FAILED,
             run_id=None,
             lock_time=None,
@@ -213,6 +215,19 @@ def _analyze_text(
     if not all(isinstance(result, AnalysisResult) for result in results):
         raise RetryableProcessingError("analysis result was invalid")
     return _merge_analysis(results)
+
+
+def _cleared_analysis_record(record: KnowledgeRecord) -> KnowledgeRecord:
+    return replace(
+        record,
+        summary_zh=None,
+        key_points_zh=(),
+        topic_tags_zh=(),
+        follow_up_items_zh=(),
+        limitations_zh=None,
+        analyzed_at=None,
+        analysis_schema_version=None,
+    )
 
 
 def _merge_analysis(results: Iterable[AnalysisResult]) -> AnalysisResult:
