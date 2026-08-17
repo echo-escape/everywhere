@@ -1,0 +1,110 @@
+from pathlib import Path
+
+import pytest
+
+from knowledge_worker.domain import AttachmentRef, SelectedInput
+from knowledge_worker.errors import NeedsInputError, RetryableProcessingError
+from knowledge_worker.extractors import extract_input
+
+
+FIXTURES_DIR = Path(__file__).parent / "fixtures"
+
+
+def test_excerpt_extractor_returns_normalized_text_and_no_cleanup_paths(tmp_path):
+    result = extract_input(
+        SelectedInput(kind="excerpt", value="  Hello\r\n\r\nworld  "),
+        temp_dir=tmp_path,
+    )
+
+    assert result.content_type == "excerpt"
+    assert result.text == "Hello\nworld"
+    assert result.title_hint is None
+    assert result.cleanup_paths == ()
+
+
+def test_link_extractor_reads_html_title_and_visible_text(tmp_path):
+    result = extract_input(
+        SelectedInput(kind="link", value=FIXTURES_DIR.joinpath("sample.html").as_uri()),
+        temp_dir=tmp_path,
+    )
+
+    assert result.content_type == "html"
+    assert result.title_hint == "Fixture Page"
+    assert result.text == "Fixture heading\nFirst paragraph.\nSecond paragraph."
+    assert result.cleanup_paths == ()
+
+
+def test_attachment_downloads_to_temp_dir_and_extracts_plain_text(tmp_path):
+    result = extract_input(
+        SelectedInput(
+            kind="attachment",
+            value=AttachmentRef(
+                name="sample.txt",
+                download_url=FIXTURES_DIR.joinpath("sample.txt").as_uri(),
+            ),
+        ),
+        temp_dir=tmp_path,
+    )
+
+    assert result.content_type == "text"
+    assert result.title_hint == "sample"
+    assert result.text == "Sample plain text.\nSecond line."
+    assert len(result.cleanup_paths) == 1
+    downloaded_path = result.cleanup_paths[0]
+    assert downloaded_path.parent == tmp_path
+    assert downloaded_path.name == "sample.txt"
+    assert downloaded_path.exists()
+
+
+def test_unsupported_attachment_becomes_needs_input_without_echoing_source_text(tmp_path):
+    binary_path = tmp_path / "sample.bin"
+    binary_path.write_bytes(b"secret-bytes")
+    work_dir = tmp_path / "work"
+
+    with pytest.raises(NeedsInputError) as exc_info:
+        extract_input(
+            SelectedInput(
+                kind="attachment",
+                value=AttachmentRef(name="sample.bin", download_url=binary_path.as_uri()),
+            ),
+            temp_dir=work_dir,
+        )
+
+    message = str(exc_info.value).lower()
+    assert "unsupported" in message
+    assert "secret-bytes" not in message
+    assert not work_dir.exists()
+
+
+def test_empty_extracted_attachment_becomes_needs_input(tmp_path):
+    empty_file = tmp_path / "empty.txt"
+    empty_file.write_text("\n \r\n", encoding="utf-8")
+
+    with pytest.raises(NeedsInputError, match="empty"):
+        extract_input(
+            SelectedInput(
+                kind="attachment",
+                value=AttachmentRef(name="empty.txt", download_url=empty_file.as_uri()),
+            ),
+            temp_dir=tmp_path / "work",
+        )
+
+
+def test_download_failures_are_retryable_and_do_not_leak_full_source_url(tmp_path):
+    work_dir = tmp_path / "work"
+
+    with pytest.raises(RetryableProcessingError) as exc_info:
+        extract_input(
+            SelectedInput(
+                kind="attachment",
+                value=AttachmentRef(
+                    name="missing.txt",
+                    download_url="file:///definitely/missing/secret-source.txt",
+                ),
+            ),
+            temp_dir=work_dir,
+        )
+
+    message = str(exc_info.value)
+    assert "secret-source.txt" not in message
+    assert not work_dir.exists() or not any(work_dir.iterdir())

@@ -1,0 +1,2 @@
+Sample plain text.
+Second line.
