@@ -51,8 +51,8 @@ _MISSING_OR_INVALID_SOURCE_HINTS = (
     "404",
 )
 
-_RECORD_LIST_PATH = "/open-apis/bitable/v1/apps/{app_token}/tables/{table_id}/records"
-_RECORD_PATH = "/open-apis/bitable/v1/apps/{app_token}/tables/{table_id}/records/{record_id}"
+_RECORD_LIST_PATH = "/open-apis/bitable/v1/apps/{app_id}/tables/{table_id}/records"
+_RECORD_PATH = "/open-apis/bitable/v1/apps/{app_id}/tables/{table_id}/records/{record_id}"
 _ATTACHMENT_DOWNLOAD_PATH = "/open-apis/drive/v1/medias/{file_token}/download"
 
 
@@ -86,6 +86,9 @@ def _default_runner(
     )
     if completed.returncode != 0:
         message = (completed.stderr or completed.stdout or "lark-cli command failed").strip()
+        app_token = env.get("LARK_APP_TOKEN")
+        if app_token:
+            message = message.replace(app_token, "[REDACTED]")
         raise _CliInvocationError(message, returncode=completed.returncode)
 
     stdout = completed.stdout.strip()
@@ -150,10 +153,12 @@ class LarkCliRepository:
     def __init__(
         self,
         *,
+        app_id: str,
         app_token: str,
         table_id: str,
         runner: Runner | None = None,
     ) -> None:
+        self._app_id = app_id.strip()
         self._app_token = app_token.strip()
         self._table_id = table_id.strip()
         self._runner = runner or _default_runner
@@ -169,7 +174,7 @@ class LarkCliRepository:
             raise ValueError("limit must be positive")
         response = self._invoke(
             "GET",
-            _RECORD_LIST_PATH.format(app_token=self._app_token, table_id=self._table_id),
+            _RECORD_LIST_PATH.format(app_id=self._app_id, table_id=self._table_id),
             payload={"page_size": limit},
         )
         records = [parse_record(item) for item in _extract_items(response)]
@@ -193,7 +198,7 @@ class LarkCliRepository:
         response = self._invoke(
             "PATCH",
             _RECORD_PATH.format(
-                app_token=self._app_token,
+                app_id=self._app_id,
                 table_id=self._table_id,
                 record_id=record_id,
             ),
@@ -221,7 +226,7 @@ class LarkCliRepository:
         try:
             return self._runner(args, env, runner_payload)
         except Exception as exc:
-            raise self._classify_cli_failure(exc) from exc
+            raise self._classify_cli_failure(exc) from None
 
     def _build_command(
         self,

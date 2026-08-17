@@ -59,6 +59,10 @@ CLI 编排或端到端集成逻辑。
 - `LARK_APP_TOKEN`：Base app token。只通过环境变量注入给 `lark-cli`，不会作为命令行参数传递。
 - `LARK_TABLE_ID`：目标数据表 ID。
 
+构造适配器时还必须显式提供非敏感的 `app_id` 配置；它是 API 路径中的应用标识，
+不能从 `LARK_APP_TOKEN` 推导或替代。调用方应在进程环境中设置 `LARK_APP_TOKEN`，
+由 runner 将其传给子进程；不要把 token 写入路径、payload、日志或错误信息。
+
 `lark-cli` 本身可能还需要你先完成自己的本地登录或其他认证配置；这属于
 `lark-cli` 运行前提，不由本仓库注入。
 
@@ -73,14 +77,17 @@ lark-cli api GET /path [--params <json>] [--data <json>]
 - 拉取待处理记录：
 
   ```bash
-  lark-cli api GET /open-apis/bitable/v1/apps/$LARK_APP_TOKEN/tables/$LARK_TABLE_ID/records --params '{"page_size":20}'
+  lark-cli api GET /open-apis/bitable/v1/apps/app_xxx/tables/tbl_xxx/records --params '{"page_size":20}'
   ```
 
 - 更新或 claim 单条记录：
 
   ```bash
-  lark-cli api PATCH /open-apis/bitable/v1/apps/$LARK_APP_TOKEN/tables/$LARK_TABLE_ID/records/rec_xxx --data '{"fields":{"状态":"Processing","运行 ID":"run_1","锁定时间":"2026-08-17T12:00:00Z"}}'
+  lark-cli api PATCH /open-apis/bitable/v1/apps/app_xxx/tables/tbl_xxx/records/rec_xxx --data '{"fields":{"状态":"Processing","运行 ID":"run_1","锁定时间":"2026-08-17T12:00:00Z"}}'
   ```
+
+  其中 `app_xxx` 是显式配置的非敏感 `app_id`，`tbl_xxx` 是目标表 ID；这些路径
+  不包含 `LARK_APP_TOKEN`。
 
 - 下载附件（优先使用 `file_token`，否则退回记录里的 `download_url` 路径）：
 

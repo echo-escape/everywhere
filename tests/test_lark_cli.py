@@ -83,6 +83,7 @@ def test_parse_record_handles_sparse_and_invalid_values_defensively() -> None:
 
 def test_list_pending_uses_limit_and_parses_records() -> None:
     calls: list[tuple[list[str], dict[str, str] | None]] = []
+    app_token = "secret-app-token"
 
     def runner(args: list[str], env: dict[str, str], payload: dict[str, object] | None):
         calls.append((args, env))
@@ -93,7 +94,12 @@ def test_list_pending_uses_limit_and_parses_records() -> None:
             ]
         }
 
-    repo = LarkCliRepository(app_token="app", table_id="tbl", runner=runner)
+    repo = LarkCliRepository(
+        app_id="app_id",
+        app_token=app_token,
+        table_id="tbl",
+        runner=runner,
+    )
 
     records = repo.list_pending(limit=2)
 
@@ -103,11 +109,55 @@ def test_list_pending_uses_limit_and_parses_records() -> None:
             [
                 "api",
                 "GET",
-                "/open-apis/bitable/v1/apps/app/tables/tbl/records",
+                "/open-apis/bitable/v1/apps/app_id/tables/tbl/records",
             ],
-            {"LARK_APP_TOKEN": "app"},
+            {"LARK_APP_TOKEN": app_token},
         )
     ]
+    assert app_token not in calls[0][0]
+
+
+def test_runner_receives_token_only_in_environment() -> None:
+    calls: list[tuple[list[str], dict[str, str], dict[str, object] | None]] = []
+    app_token = "secret-app-token"
+
+    def runner(args: list[str], env: dict[str, str], payload: dict[str, object] | None):
+        calls.append((args, env, payload))
+        return {"record": {"record_id": "rec_1", "fields": {"状态": "Processing"}}}
+
+    repo = LarkCliRepository(
+        app_id="app_id",
+        app_token=app_token,
+        table_id="tbl",
+        runner=runner,
+    )
+
+    repo.update("rec_1", {"状态": "Processing"})
+
+    args, env, payload = calls[0]
+    assert app_token not in args
+    assert app_token not in str(payload)
+    assert env == {"LARK_APP_TOKEN": app_token}
+
+
+def test_cli_failure_does_not_expose_token_in_error() -> None:
+    app_token = "secret-app-token"
+
+    def runner(args: list[str], env: dict[str, str], payload: dict[str, object] | None):
+        raise RuntimeError(f"temporary network failure for {app_token}")
+
+    repo = LarkCliRepository(
+        app_id="app_id",
+        app_token=app_token,
+        table_id="tbl",
+        runner=runner,
+    )
+
+    with pytest.raises(RetryableProcessingError) as exc_info:
+        repo.update("rec_1", {"状态": "Failed"})
+
+    assert app_token not in str(exc_info.value)
+    assert exc_info.value.__cause__ is None
 
 
 def test_claim_updates_processing_fields() -> None:
@@ -117,7 +167,12 @@ def test_claim_updates_processing_fields() -> None:
         calls.append((args, payload))
         return {"record": {"record_id": "rec_1", "fields": {"状态": "Processing"}}}
 
-    repo = LarkCliRepository(app_token="app", table_id="tbl", runner=runner)
+    repo = LarkCliRepository(
+        app_id="app_id",
+        app_token="secret-app-token",
+        table_id="tbl",
+        runner=runner,
+    )
     lock_time = datetime(2026, 8, 17, 12, 0, tzinfo=UTC)
 
     repo.claim("rec_1", "run_1", lock_time)
@@ -127,7 +182,7 @@ def test_claim_updates_processing_fields() -> None:
             [
                 "api",
                 "PATCH",
-                "/open-apis/bitable/v1/apps/app/tables/tbl/records/rec_1",
+                "/open-apis/bitable/v1/apps/app_id/tables/tbl/records/rec_1",
             ],
             {
                 "fields": {
@@ -147,7 +202,12 @@ def test_update_passes_fields_as_json_payload() -> None:
         calls.append((args, payload))
         return {"record": {"record_id": "rec_1", "fields": {"状态": "Processing"}}}
 
-    repo = LarkCliRepository(app_token="app", table_id="tbl", runner=runner)
+    repo = LarkCliRepository(
+        app_id="app_id",
+        app_token="secret-app-token",
+        table_id="tbl",
+        runner=runner,
+    )
 
     repo.update("rec_1", {"状态": "Processing", "运行 ID": "run_1"})
 
@@ -156,7 +216,7 @@ def test_update_passes_fields_as_json_payload() -> None:
             [
                 "api",
                 "PATCH",
-                "/open-apis/bitable/v1/apps/app/tables/tbl/records/rec_1",
+                "/open-apis/bitable/v1/apps/app_id/tables/tbl/records/rec_1",
             ],
             {"fields": {"状态": "Processing", "运行 ID": "run_1"}},
         )
@@ -167,7 +227,12 @@ def test_download_attachment_writes_bytes_to_destination(tmp_path: Path) -> None
     def runner(args: list[str], env: dict[str, str], payload: dict[str, object] | None):
         return {"content": "aGVsbG8="}
 
-    repo = LarkCliRepository(app_token="app", table_id="tbl", runner=runner)
+    repo = LarkCliRepository(
+        app_id="app_id",
+        app_token="secret-app-token",
+        table_id="tbl",
+        runner=runner,
+    )
     destination = tmp_path / "downloaded.txt"
 
     repo.download_attachment(
@@ -190,7 +255,12 @@ def test_non_zero_exit_is_classified_by_source_error(stderr: str, error_type: ty
     def runner(args: list[str], env: dict[str, str], payload: dict[str, object] | None):
         raise RuntimeError(stderr)
 
-    repo = LarkCliRepository(app_token="app", table_id="tbl", runner=runner)
+    repo = LarkCliRepository(
+        app_id="app_id",
+        app_token="secret-app-token",
+        table_id="tbl",
+        runner=runner,
+    )
 
     with pytest.raises(error_type):
         repo.update("rec_1", {"状态": "Failed"})
