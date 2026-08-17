@@ -1,0 +1,196 @@
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from knowledge_worker.domain import AttachmentRef, Status
+from knowledge_worker.errors import PermanentProcessingError, RetryableProcessingError
+from knowledge_worker.lark_cli import LarkCliRepository, parse_record
+
+
+def test_parse_record_maps_base_fields_without_exposing_full_text() -> None:
+    record = parse_record(
+        {
+            "record_id": "rec_1",
+            "fields": {
+                "资料标题": "Sample",
+                "状态": "Pending",
+                "文本摘录": "copy",
+                "允许 AI 分析": True,
+                "收集时间": "2026-08-17T10:00:00Z",
+            },
+        }
+    )
+
+    assert record.id == "rec_1"
+    assert record.title == "Sample"
+    assert record.status == Status.PENDING
+    assert record.text_excerpt == "copy"
+    assert record.allow_ai is True
+    assert record.captured_at == datetime(2026, 8, 17, 10, 0, tzinfo=UTC)
+
+
+def test_parse_record_maps_attachment_fields_to_attachment_ref() -> None:
+    record = parse_record(
+        {
+            "record_id": "rec_2",
+            "fields": {
+                "附件": [
+                    {
+                        "name": "notes.pdf",
+                        "url": "https://files.example/notes.pdf",
+                        "type": "application/pdf",
+                        "file_token": "file_tok_1",
+                        "size": 1234,
+                    }
+                ]
+            },
+        }
+    )
+
+    assert record.attachment == AttachmentRef(
+        name="notes.pdf",
+        download_url="https://files.example/notes.pdf",
+        content_type="application/pdf",
+        file_token="file_tok_1",
+        size=1234,
+    )
+
+
+def test_parse_record_handles_sparse_and_invalid_values_defensively() -> None:
+    record = parse_record(
+        {
+            "record_id": "rec_3",
+            "fields": {
+                "状态": "Unknown",
+                "允许 AI 分析": "true",
+                "重试次数": "x",
+                "关键观点": "not-a-list",
+                "附件": {},
+            },
+        }
+    )
+
+    assert record.id == "rec_3"
+    assert record.status == "Unknown"
+    assert record.allow_ai is True
+    assert record.retry_count == 0
+    assert record.key_points_zh == ()
+    assert record.attachment is None
+
+
+def test_list_pending_uses_limit_and_parses_records() -> None:
+    calls: list[tuple[list[str], dict[str, str] | None]] = []
+
+    def runner(args: list[str], env: dict[str, str], payload: dict[str, object] | None):
+        calls.append((args, env))
+        return {
+            "items": [
+                {"record_id": "rec_1", "fields": {"状态": "Pending"}},
+                {"record_id": "rec_2", "fields": {"状态": "Retry waiting"}},
+            ]
+        }
+
+    repo = LarkCliRepository(app_token="app", table_id="tbl", runner=runner)
+
+    records = repo.list_pending(limit=2)
+
+    assert [record.id for record in records] == ["rec_1", "rec_2"]
+    assert calls == [
+        (
+            [
+                "api",
+                "GET",
+                "/open-apis/bitable/v1/apps/app/tables/tbl/records",
+            ],
+            {"LARK_APP_TOKEN": "app"},
+        )
+    ]
+
+
+def test_claim_updates_processing_fields() -> None:
+    calls: list[tuple[list[str], dict[str, object] | None]] = []
+
+    def runner(args: list[str], env: dict[str, str], payload: dict[str, object] | None):
+        calls.append((args, payload))
+        return {"record": {"record_id": "rec_1", "fields": {"状态": "Processing"}}}
+
+    repo = LarkCliRepository(app_token="app", table_id="tbl", runner=runner)
+    lock_time = datetime(2026, 8, 17, 12, 0, tzinfo=UTC)
+
+    repo.claim("rec_1", "run_1", lock_time)
+
+    assert calls == [
+        (
+            [
+                "api",
+                "PATCH",
+                "/open-apis/bitable/v1/apps/app/tables/tbl/records/rec_1",
+            ],
+            {
+                "fields": {
+                    "状态": "Processing",
+                    "运行 ID": "run_1",
+                    "锁定时间": "2026-08-17T12:00:00Z",
+                }
+            },
+        )
+    ]
+
+
+def test_update_passes_fields_as_json_payload() -> None:
+    calls: list[tuple[list[str], dict[str, object] | None]] = []
+
+    def runner(args: list[str], env: dict[str, str], payload: dict[str, object] | None):
+        calls.append((args, payload))
+        return {"record": {"record_id": "rec_1", "fields": {"状态": "Processing"}}}
+
+    repo = LarkCliRepository(app_token="app", table_id="tbl", runner=runner)
+
+    repo.update("rec_1", {"状态": "Processing", "运行 ID": "run_1"})
+
+    assert calls == [
+        (
+            [
+                "api",
+                "PATCH",
+                "/open-apis/bitable/v1/apps/app/tables/tbl/records/rec_1",
+            ],
+            {"fields": {"状态": "Processing", "运行 ID": "run_1"}},
+        )
+    ]
+
+
+def test_download_attachment_writes_bytes_to_destination(tmp_path: Path) -> None:
+    def runner(args: list[str], env: dict[str, str], payload: dict[str, object] | None):
+        return {"content": "aGVsbG8="}
+
+    repo = LarkCliRepository(app_token="app", table_id="tbl", runner=runner)
+    destination = tmp_path / "downloaded.txt"
+
+    repo.download_attachment(
+        AttachmentRef(name="downloaded.txt", file_token="file_tok_1"),
+        destination,
+    )
+
+    assert destination.read_bytes() == b"hello"
+
+
+@pytest.mark.parametrize(
+    ("stderr", "error_type"),
+    [
+        ("missing source file", PermanentProcessingError),
+        ("invalid source url", PermanentProcessingError),
+        ("temporary network failure", RetryableProcessingError),
+    ],
+)
+def test_non_zero_exit_is_classified_by_source_error(stderr: str, error_type: type[Exception]) -> None:
+    def runner(args: list[str], env: dict[str, str], payload: dict[str, object] | None):
+        raise RuntimeError(stderr)
+
+    repo = LarkCliRepository(app_token="app", table_id="tbl", runner=runner)
+
+    with pytest.raises(error_type):
+        repo.update("rec_1", {"状态": "Failed"})
