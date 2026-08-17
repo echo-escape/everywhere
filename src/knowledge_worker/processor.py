@@ -70,7 +70,7 @@ def process_record(
 
         if is_due(record, now) or is_stale_lock(record, now, stale_after):
             run_id = uuid4().hex
-            claimed = repository.claim(record.id, run_id, now)
+            claimed = repository.claim(record, run_id, now)
             if not claimed:
                 return ProcessOutcome(record)
             current = replace(

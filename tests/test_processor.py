@@ -32,8 +32,9 @@ class FakeRepository:
         return []
 
     def claim(
-        self, record_id: str, run_id: str, lock_time: datetime
+        self, record: KnowledgeRecord, run_id: str, lock_time: datetime
     ) -> KnowledgeRecord | None:
+        record_id = record.id
         self.claim_calls.append((record_id, run_id, lock_time))
         if self._claim_result in {None, False}:
             return None

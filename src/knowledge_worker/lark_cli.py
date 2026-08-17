@@ -184,13 +184,35 @@ class LarkCliRepository:
             if record.status in {Status.PENDING, Status.RETRY_WAITING}
         ][:limit]
 
-    def claim(self, record_id: str, run_id: str, lock_time: datetime) -> KnowledgeRecord | None:
+    def claim(
+        self, record: KnowledgeRecord, run_id: str, lock_time: datetime
+    ) -> KnowledgeRecord | None:
+        current = self.get(record.id)
+        if current is None or not _claim_snapshot_matches(current=current, expected=record):
+            return None
         fields = {
             _FIELD_STATUS: Status.PROCESSING.value,
             _FIELD_RUN_ID: run_id,
             _FIELD_LOCK_TIME: _format_datetime(lock_time),
         }
-        return self.update(record_id, fields)
+        claimed = self.update(record.id, fields)
+        if claimed is None:
+            return None
+        if claimed.status != Status.PROCESSING or claimed.run_id != run_id:
+            return None
+        return claimed
+
+    def get(self, record_id: str) -> KnowledgeRecord | None:
+        response = self._invoke(
+            "GET",
+            _RECORD_PATH.format(
+                app_id=self._app_id,
+                table_id=self._table_id,
+                record_id=record_id,
+            ),
+        )
+        record = _extract_record(response)
+        return parse_record(record) if record is not None else None
 
     def update(
         self, record_id: str, fields: Mapping[str, object]
@@ -313,9 +335,6 @@ def _serialize_record_fields(record: KnowledgeRecord) -> dict[str, object]:
         (_FIELD_ERROR, record.error),
         (_FIELD_CONTENT_HASH, record.content_hash),
         (_FIELD_CONTENT_TYPE, record.content_type),
-        (_FIELD_SCHEMA_VERSION, record.analysis_schema_version),
-        (_FIELD_SUMMARY, record.summary_zh),
-        (_FIELD_LIMITATIONS, record.limitations_zh),
     )
     for field_name, value in scalar_fields:
         if value is not None:
@@ -333,17 +352,32 @@ def _serialize_record_fields(record: KnowledgeRecord) -> dict[str, object]:
         fields[_FIELD_LOCK_TIME] = _format_datetime(record.lock_time)
     if record.extracted_char_count is not None:
         fields[_FIELD_EXTRACTED_CHAR_COUNT] = record.extracted_char_count
-    if record.analyzed_at is not None:
-        fields[_FIELD_ANALYZED_AT] = _format_datetime(record.analyzed_at)
-    if record.key_points_zh:
-        fields[_FIELD_KEY_POINTS] = list(record.key_points_zh)
-    if record.topic_tags_zh:
-        fields[_FIELD_TOPIC_TAGS] = list(record.topic_tags_zh)
-    if record.follow_up_items_zh:
-        fields[_FIELD_FOLLOW_UP] = list(record.follow_up_items_zh)
+    fields[_FIELD_ANALYZED_AT] = (
+        _format_datetime(record.analyzed_at) if record.analyzed_at is not None else None
+    )
+    fields[_FIELD_SCHEMA_VERSION] = record.analysis_schema_version
+    fields[_FIELD_SUMMARY] = record.summary_zh
+    fields[_FIELD_LIMITATIONS] = record.limitations_zh
+    fields[_FIELD_KEY_POINTS] = list(record.key_points_zh)
+    fields[_FIELD_TOPIC_TAGS] = list(record.topic_tags_zh)
+    fields[_FIELD_FOLLOW_UP] = list(record.follow_up_items_zh)
     if record.attachment is not None and record.attachment.is_valid():
         fields[_FIELD_ATTACHMENT] = [_serialize_attachment(record.attachment)]
     return fields
+
+
+def _claim_snapshot_matches(
+    *, current: KnowledgeRecord, expected: KnowledgeRecord
+) -> bool:
+    if current.id != expected.id:
+        return False
+    return (
+        current.status == expected.status
+        and current.run_id == expected.run_id
+        and current.lock_time == expected.lock_time
+        and current.retry_after == expected.retry_after
+        and current.retry_count == expected.retry_count
+    )
 
 
 def _serialize_attachment(ref: AttachmentRef) -> dict[str, object]:

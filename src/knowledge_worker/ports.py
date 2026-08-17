@@ -17,7 +17,7 @@ class KnowledgeRepository(Protocol):
         """Return records eligible for processing at the given time."""
 
     def claim(
-        self, record_id: str, run_id: str, lock_time: datetime
+        self, record: KnowledgeRecord, run_id: str, lock_time: datetime
     ) -> KnowledgeRecord | None:
         """Attempt to claim a record for processing; return None when not claimed."""
 

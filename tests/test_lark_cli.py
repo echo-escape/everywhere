@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from knowledge_worker.domain import AttachmentRef, Status
+from knowledge_worker.domain import AttachmentRef, KnowledgeRecord, Status
 from knowledge_worker.errors import PermanentProcessingError, RetryableProcessingError
 from knowledge_worker.lark_cli import LarkCliRepository, parse_record
 
@@ -165,7 +165,14 @@ def test_claim_updates_processing_fields() -> None:
 
     def runner(args: list[str], env: dict[str, str], payload: dict[str, object] | None):
         calls.append((args, payload))
-        return {"record": {"record_id": "rec_1", "fields": {"状态": "Processing"}}}
+        if args[1] == "GET":
+            return {"record": {"record_id": "rec_1", "fields": {"状态": "Pending"}}}
+        return {
+            "record": {
+                "record_id": "rec_1",
+                "fields": {"状态": "Processing", "运行 ID": "run_1"},
+            }
+        }
 
     repo = LarkCliRepository(
         app_id="app_id",
@@ -175,9 +182,22 @@ def test_claim_updates_processing_fields() -> None:
     )
     lock_time = datetime(2026, 8, 17, 12, 0, tzinfo=UTC)
 
-    repo.claim("rec_1", "run_1", lock_time)
+    claimed = repo.claim(
+        KnowledgeRecord(id="rec_1", status=Status.PENDING),
+        "run_1",
+        lock_time,
+    )
 
+    assert claimed is not None
     assert calls == [
+        (
+            [
+                "api",
+                "GET",
+                "/open-apis/bitable/v1/apps/app_id/tables/tbl/records/rec_1",
+            ],
+            None,
+        ),
         (
             [
                 "api",
@@ -193,6 +213,81 @@ def test_claim_updates_processing_fields() -> None:
             },
         )
     ]
+
+
+def test_claim_refuses_active_processing_lock_without_patching() -> None:
+    calls: list[tuple[list[str], dict[str, object] | None]] = []
+
+    def runner(args: list[str], env: dict[str, str], payload: dict[str, object] | None):
+        calls.append((args, payload))
+        return {
+            "record": {
+                "record_id": "rec_1",
+                "fields": {
+                    "状态": "Processing",
+                    "运行 ID": "run_other",
+                    "锁定时间": "2026-08-17T12:01:00Z",
+                },
+            }
+        }
+
+    repo = LarkCliRepository(
+        app_id="app_id",
+        app_token="secret-app-token",
+        table_id="tbl",
+        runner=runner,
+    )
+    lock_time = datetime(2026, 8, 17, 12, 0, tzinfo=UTC)
+
+    claimed = repo.claim(
+        KnowledgeRecord(id="rec_1", status=Status.PENDING),
+        "run_1",
+        lock_time,
+    )
+
+    assert claimed is None
+    assert calls == [
+        (
+            [
+                "api",
+                "GET",
+                "/open-apis/bitable/v1/apps/app_id/tables/tbl/records/rec_1",
+            ],
+            None,
+        )
+    ]
+
+
+def test_claim_refuses_patch_result_that_does_not_return_requested_run_id() -> None:
+    calls: list[tuple[list[str], dict[str, object] | None]] = []
+
+    def runner(args: list[str], env: dict[str, str], payload: dict[str, object] | None):
+        calls.append((args, payload))
+        if args[1] == "GET":
+            return {"record": {"record_id": "rec_1", "fields": {"状态": "Pending"}}}
+        return {
+            "record": {
+                "record_id": "rec_1",
+                "fields": {"状态": "Processing", "运行 ID": "run_other"},
+            }
+        }
+
+    repo = LarkCliRepository(
+        app_id="app_id",
+        app_token="secret-app-token",
+        table_id="tbl",
+        runner=runner,
+    )
+    lock_time = datetime(2026, 8, 17, 12, 0, tzinfo=UTC)
+
+    claimed = repo.claim(
+        KnowledgeRecord(id="rec_1", status=Status.PENDING),
+        "run_1",
+        lock_time,
+    )
+
+    assert claimed is None
+    assert [call[0][1] for call in calls] == ["GET", "PATCH"]
 
 
 def test_update_passes_fields_as_json_payload() -> None:
@@ -219,6 +314,59 @@ def test_update_passes_fields_as_json_payload() -> None:
                 "/open-apis/bitable/v1/apps/app_id/tables/tbl/records/rec_1",
             ],
             {"fields": {"状态": "Processing", "运行 ID": "run_1"}},
+        )
+    ]
+
+
+def test_save_record_emits_cleared_analysis_fields_as_nulls_and_empty_lists() -> None:
+    calls: list[tuple[list[str], dict[str, object] | None]] = []
+
+    def runner(args: list[str], env: dict[str, str], payload: dict[str, object] | None):
+        calls.append((args, payload))
+        return {"record": {"record_id": "rec_1", "fields": {"状态": "Failed"}}}
+
+    repo = LarkCliRepository(
+        app_id="app_id",
+        app_token="secret-app-token",
+        table_id="tbl",
+        runner=runner,
+    )
+
+    repo.save_record(
+        KnowledgeRecord(
+            id="rec_1",
+            status=Status.FAILED,
+            summary_zh=None,
+            key_points_zh=(),
+            topic_tags_zh=(),
+            follow_up_items_zh=(),
+            limitations_zh=None,
+            analyzed_at=None,
+            analysis_schema_version=None,
+        )
+    )
+
+    assert calls == [
+        (
+            [
+                "api",
+                "PATCH",
+                "/open-apis/bitable/v1/apps/app_id/tables/tbl/records/rec_1",
+            ],
+            {
+                "fields": {
+                    "状态": "Failed",
+                    "允许 AI 分析": True,
+                    "重试次数": 0,
+                    "中文摘要": None,
+                    "关键观点": [],
+                    "主题标签": [],
+                    "待办/后续研究": [],
+                    "局限性说明": None,
+                    "分析时间": None,
+                    "分析结构版本": None,
+                }
+            },
         )
     ]
 
