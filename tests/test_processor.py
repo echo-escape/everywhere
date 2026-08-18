@@ -102,6 +102,22 @@ class FakeArchive:
         return existing_url or self.url
 
 
+class FailingArchive:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def ensure_drive_url(
+        self,
+        attachment: AttachmentRef,
+        local_path: Path,
+        *,
+        existing_url: str | None = None,
+    ) -> str:
+        del attachment, local_path, existing_url
+        self.calls += 1
+        raise AssertionError("V1 regular attachments must not call the Drive archive")
+
+
 class FakeAttachmentDownloader:
     def __init__(self, *, error: Exception | None = None) -> None:
         self.error = error
@@ -746,7 +762,7 @@ def test_retention_uses_normalized_text_before_decision(
     assert outcome.record.content_mode is ContentMode.FULL_TEXT
 
 
-def test_file_retention_archives_temp_path_and_clears_body(
+def test_file_retention_keeps_base_attachment_and_clears_body_without_archive(
     fake_repo: FakeRepository,
     fake_clock: FakeClock,
     worker_config: WorkerConfig,
@@ -775,14 +791,54 @@ def test_file_retention_archives_temp_path_and_clears_body(
     )
 
     completed = outcome.record
-    assert archive.calls == [(attachment, temp_path, None)]
+    assert archive.calls == []
     assert completed.body_text is None
-    assert completed.file_drive_url == "https://example.feishu.cn/file/box_1"
-    assert completed.content_mode is ContentMode.FILE_LINK_ONLY
+    assert completed.file_drive_url is None
+    assert completed.content_mode is ContentMode.SUMMARY_ONLY
+    assert completed.attachment == attachment
     assert not temp_path.exists()
 
 
-def test_token_only_attachment_uses_injected_downloader_and_is_archived(
+@pytest.mark.parametrize("drive_base_url", [None, "https://example.feishu.cn"])
+def test_regular_file_is_summary_only_and_never_calls_archive(
+    drive_base_url: str | None,
+    fake_repo: FakeRepository,
+    fake_clock: FakeClock,
+    worker_config: WorkerConfig,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    if drive_base_url is None:
+        monkeypatch.delenv("LARK_DRIVE_BASE_URL", raising=False)
+    else:
+        monkeypatch.setenv("LARK_DRIVE_BASE_URL", drive_base_url)
+    _patch_extract(monkeypatch, text="文件正文", content_type="pdf")
+    attachment = AttachmentRef(
+        name="report.pdf",
+        download_url="https://files.example/report.pdf",
+        file_token="raw-base-attachment-token",
+    )
+    archive = FailingArchive()
+
+    outcome = process_record(
+        KnowledgeRecord(id="rec_1", attachment=attachment),
+        fake_repo,
+        FakeModel(),
+        config=worker_config,
+        clock=fake_clock,
+        file_archive=archive,
+    )
+
+    assert outcome.status is Status.COMPLETED
+    assert outcome.record.title == "AI标题"
+    assert outcome.record.summary_zh == "总结"
+    assert outcome.record.body_text is None
+    assert outcome.record.file_drive_url is None
+    assert outcome.record.content_mode is ContentMode.SUMMARY_ONLY
+    assert outcome.record.attachment == attachment
+    assert archive.calls == 0
+
+
+def test_token_only_attachment_uses_injected_downloader_without_archiving(
     fake_repo: FakeRepository,
     fake_clock: FakeClock,
     worker_config: WorkerConfig,
@@ -803,12 +859,13 @@ def test_token_only_attachment_uses_injected_downloader_and_is_archived(
 
     assert outcome.status is Status.COMPLETED
     assert downloader.calls[0][0] == attachment
-    assert downloader.calls[0][1] == archive.calls[0][1]
-    assert archive.calls[0][1].parent == Path(worker_config.temp_dir) / "rec_1"
+    assert downloader.calls[0][1].parent == Path(worker_config.temp_dir) / "rec_1"
     assert outcome.record.summary_zh == "总结"
     assert outcome.record.body_text is None
-    assert outcome.record.content_mode is ContentMode.FILE_LINK_ONLY
-    assert outcome.record.file_drive_url == archive.url
+    assert outcome.record.content_mode is ContentMode.SUMMARY_ONLY
+    assert outcome.record.file_drive_url is None
+    assert outcome.record.attachment == attachment
+    assert archive.calls == []
     assert not downloader.calls[0][1].exists()
 
 
@@ -1029,7 +1086,7 @@ def test_downloader_returning_outside_path_is_rejected_with_bounded_error(
     assert str(outside_path) not in (outcome.record.error or "")
 
 
-def test_file_without_archive_fails_without_leaking_temp_path(
+def test_file_completes_without_archive_and_cleans_temp_path(
     fake_repo: FakeRepository,
     fake_clock: FakeClock,
     worker_config: WorkerConfig,
@@ -1057,10 +1114,11 @@ def test_file_without_archive_fails_without_leaking_temp_path(
         clock=fake_clock,
     )
 
-    assert outcome.status is Status.FAILED
+    assert outcome.status is Status.COMPLETED
     assert str(temp_path) not in (outcome.record.error or "")
     assert outcome.record.body_text is None
-    assert outcome.record.content_mode is None
+    assert outcome.record.file_drive_url is None
+    assert outcome.record.content_mode is ContentMode.SUMMARY_ONLY
     assert not temp_path.exists()
 
 
@@ -1069,7 +1127,7 @@ def test_file_without_archive_fails_without_leaking_temp_path(
     [
         (ContentMode.FULL_TEXT, "字" * 1501, "excerpt", None, None),
         (ContentMode.FILE_LINK_ONLY, "摘录", "excerpt", "摘录", None),
-        (ContentMode.FULL_TEXT, "文件正文", "pdf", None, "https://example.feishu.cn/file/new"),
+        (ContentMode.FULL_TEXT, "文件正文", "pdf", None, None),
     ],
 )
 def test_reprocessing_clears_mutually_exclusive_retention_fields(
@@ -1132,7 +1190,7 @@ def test_reprocessing_clears_mutually_exclusive_retention_fields(
     }
 
 
-def test_file_link_is_preserved_and_reused_when_ai_retry_fails(
+def test_file_retry_does_not_archive_or_preserve_drive_link(
     fake_clock: FakeClock,
     worker_config: WorkerConfig,
     monkeypatch: pytest.MonkeyPatch,
@@ -1156,8 +1214,8 @@ def test_file_link_is_preserved_and_reused_when_ai_retry_fails(
     )
 
     assert first.status is Status.RETRY_WAITING
-    assert first.record.file_drive_url == archive.url
-    assert first.record.content_mode is ContentMode.FILE_LINK_ONLY
+    assert first.record.file_drive_url is None
+    assert first.record.content_mode is None
 
     file_dir.mkdir(parents=True)
     second_path = file_dir / "second.pdf"
@@ -1176,8 +1234,9 @@ def test_file_link_is_preserved_and_reused_when_ai_retry_fails(
     )
 
     assert second.status is Status.COMPLETED
-    assert archive.calls[0][2] is None
-    assert archive.calls[1][2] == archive.url
+    assert second.record.file_drive_url is None
+    assert second.record.content_mode is ContentMode.SUMMARY_ONLY
+    assert archive.calls == []
 
 
 def test_needs_input_clears_previous_analysis_fields(

@@ -2,7 +2,7 @@
 
 [![Python Version](https://img.shields.io/badge/python-3.11%2B-blue)](https://www.python.org/)
 [![Dependency Manager](https://img.shields.io/badge/uv-managed-violet)](https://github.com/astral-sh/uv)
-[![Test Suite](https://img.shields.io/badge/tests-305%20passed-green)](tests/)
+[![Test Suite](https://img.shields.io/badge/tests-434%20passed-green)](tests/)
 
 Knowledge Worker 是一个面向个人知识收集的 Python worker：把飞书多维表格（Lark Base）作为低门槛收集入口，在 Linux 上按需批量处理网页、文本摘录、PDF、Office 文件和图片，再调用 DeepSeek 生成结构化中文结果并写回原表格。
 
@@ -25,7 +25,7 @@ Knowledge Worker 将这些步骤串成一条可恢复的处理流水线：飞书
 2. 以运行 ID 和锁定时间 claim 记录，避免多个 worker 同时处理同一条资料。
 3. 按“文本摘录 → 有效附件 → 原始链接”的优先级选择输入，并提取可分析文本。
 4. 规范化空白、计算内容哈希，必要时将长文本分块。
-5. 调用 DeepSeek，严格校验五个结果字段：摘要、关键观点、主题标签、后续研究和局限性说明。
+5. 调用 DeepSeek，严格校验六个结果字段：中文标题、摘要、关键观点、主题标签、后续研究和局限性说明。
 6. 将结果、内容元数据和最终状态写回 Base，并清理本地临时文件。
 7. 遇到暂时性错误时按 `5 分钟 / 30 分钟 / 2 小时` 退避；无法处理的输入进入 `Needs input` 或 `Failed`。
 
@@ -39,6 +39,12 @@ Knowledge Worker 将这些步骤串成一条可恢复的处理流水线：飞书
 | 文本摘录 | 直接规范化和分析 | 内容哈希、结构化分析 |
 | PDF / DOCX / XLSX | 下载附件并使用可选解析器提取文本 | 内容类型、字符数、结构化分析 |
 | 图片 / 截图 | 下载附件并调用 Tesseract OCR | OCR 文本、结构化分析 |
+
+### 普通文件的 V1 保留边界
+
+普通文件（PDF、Office 等）只在 worker 当前进程内读取，供 AI 生成中文标题、摘要和结构化分析。V1 最终写回 `summary_only`、`body_text=null`、`file_drive_url=null`，原始飞书 Base `附件` 字段保持不变；网站不展示附件字段或文件链接。V1 不调用 `FileArchive.ensure_drive_url`，也不把 Base attachment 的 `file_token` 拼成 `/file/{token}`。
+
+`文件云盘链接`、`ContentMode.FILE_LINK_ONLY` 和 `LarkDriveArchive` 保留为 V2 contract。V2 必须真实上传到飞书云空间，并使用上传响应返回的 `file_token`/真实链接，不能直接复用 Base attachment token。
 
 ## 技术设计
 
@@ -55,7 +61,7 @@ Knowledge Worker 将这些步骤串成一条可恢复的处理流水线：飞书
 | `processor.py` | 单条记录状态机和结果写回编排 |
 | `extractors.py` / `content.py` | 内容提取、规范化、哈希和分块 |
 | `lark_cli.py` | 飞书 Base 的读取、claim、更新和附件下载适配器 |
-| `deepseek.py` | DeepSeek 请求和严格五键 JSON 校验 |
+| `deepseek.py` | DeepSeek 请求和严格六键 JSON 校验 |
 
 ## 快速开始
 
@@ -124,6 +130,7 @@ uv run pytest -q
 ## 当前边界
 
 - 飞书 Base / Drive 的实际 API 能力依赖本机 `lark-cli` 版本和授权范围；适配器保留 provisional 属性。
+- 当前 V1 普通文件不要求 Drive archive；`LARK_DRIVE_BASE_URL` 等 Drive 配置只服务于后续 V2 contract，不会触发普通文件上传或链接写回。
 - 真实外部链路已经用文本摘录完成过单批验证，但生产环境仍应先用 `--dry-run`，再逐步扩大 `--batch-limit`。
 - PDF、Office 和 OCR 解析依赖需要通过 `uv sync --all-extras` 安装；图片 OCR 还需要系统中的 `tesseract` 可执行文件。
 - 项目只做个人知识收集与批处理，不提供实时抓取、绕过登录、向量检索或多用户协作。

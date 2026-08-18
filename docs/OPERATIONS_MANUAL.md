@@ -82,7 +82,7 @@
 | `src/knowledge_worker/config.py` | 环境配置加载与严格类型校验（`WorkerConfig`），确保启动前凭据与参数合法。 |
 | `src/knowledge_worker/lark_cli.py` | `lark-cli` 命令行适配器实现，负责 Base 记录的拉取、Claim 锁定、更新写回与 Base 附件下载。 |
 | `src/knowledge_worker/extractors.py` & `content.py` | 统一内容提取管道：文本规范化、SHA-256 哈希、网页 HTML 抓取解析、PDF/DOCX/XLSX 解析及 Tesseract OCR 引擎。 |
-| `src/knowledge_worker/deepseek.py` | DeepSeek API 适配器，封装 JSON Mode 请求，严格校验 5 键 JSON 响应输出。 |
+| `src/knowledge_worker/deepseek.py` | DeepSeek API 适配器，封装 JSON Mode 请求，严格校验 6 键 JSON 响应输出。 |
 | `src/knowledge_worker/processor.py` | 状态机核心编排器：调度存储库拉取、CAS 抢占锁、执行内容提取、调用模型分析、结果更新回写与异常退避处理。 |
 | `src/knowledge_worker/logging_utils.py` | 密钥脱敏与日志格式化安全层，防止 API Token、Key 或明文数据泄漏到日志。 |
 | `src/knowledge_worker/cli.py` | 命令行 CLI 编排层，支持 `--once`、`--dry-run`、`--batch-limit`、`--skip-publish` 和 `--publish-site`。 |
@@ -283,6 +283,9 @@ Knowledge Worker 使用飞书官方/自定义的 `lark-cli` 命令行适配器�
 | **提取** | `内容哈希` | 文本 | SHA-256 内容哈希（去重/幂等） |
 | **提取** | `内容类型` | 文本 | 例如 `text/html`, `application/pdf` |
 | **提取** | `提取字符数` | 数字 | 提取出的文本字符长度 |
+| **保留** | `正文` | 多行文本 | V1 普通文件必须为空；短文本/图片/链接按 1500 字规则写入 |
+| **保留** | `文件云盘链接` | URL / 文本 | V2 预留字段；V1 不写入，不由 Base attachment token 拼接 |
+| **保留** | `内容保留模式` | 单选 | `full_text`、`summary_only`、`file_link_only`；普通文件 V1 固定为 `summary_only` |
 | **结果** | `中文摘要` | 多行文本 | AI 生成的简要总结 |
 | **结果** | `关键观点` | 多行文本 | AI 生成的核心要点 |
 | **结果** | `主题标签` | 多行文本 | AI 生成的标签 |
@@ -292,9 +295,15 @@ Knowledge Worker 使用飞书官方/自定义的 `lark-cli` 命令行适配器�
 
 > 📌 **输入三选一原则**：用户提交记录时，`文本摘录`、`附件`、`原始链接` **至少需要填写其中一项**。优先级顺序为：`文本摘录` > `附件` > `原始链接`。
 
+### 4.4 V1/V2 文件保留边界
+
+普通文件由 worker 在临时目录中下载和解析，解析文本只用于当前进程的内容哈希、AI 中文标题、摘要和结构化分析。V1 完成后保留飞书 Base 原 `附件`，写入 `summary_only`、空的 `正文` 和空的 `文件云盘链接`；网站只展示标题、摘要和结构化分析，不展示附件字段或文件链接。无论是否配置 `LARK_DRIVE_BASE_URL`，V1 都不调用 `FileArchive.ensure_drive_url`。
+
+`文件云盘链接`、`file_link_only` 和 `LarkDriveArchive` 是 V2 contract 的兼容能力。V2 必须真实上传到飞书云空间，并使用上传响应的 `file_token` 或真实 canonical URL；禁止直接把 Base attachment `file_token` 拼为 `/file/{token}`。当前不要为 V1 普通文件手工补写链接，也不要把临时下载 URL 当作云盘链接。
+
 ---
 
-### 4.4 `lark-cli` 底层调用机制
+### 4.5 `lark-cli` 底层调用机制
 
 Worker 适配器内部将映射执行以下命令形态：
 

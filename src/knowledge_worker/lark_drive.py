@@ -140,12 +140,6 @@ class LarkDriveArchive:
         if existing_url and _is_valid_drive_url(existing_url.strip()):
             return existing_url.strip()
 
-        file_token = _clean_text(attachment.file_token)
-        if file_token:
-            if not self._base_url:
-                raise PermanentProcessingError("Lark Drive archive is not configured")
-            return f"{self._base_url}/file/{quote(file_token, safe='')}"
-
         if not self._base_url:
             raise PermanentProcessingError("Lark Drive archive is not configured")
         relative_path = _workspace_relative_path(local_path)

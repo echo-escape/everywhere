@@ -158,34 +158,6 @@ def process_record(
             content_mode=decision.mode,
         )
 
-        if decision.requires_drive_link:
-            if file_archive is None:
-                raise PermanentProcessingError("file archive is not configured")
-            if selected_input.kind != "attachment" or not isinstance(
-                selected_input.value, AttachmentRef
-            ):
-                raise PermanentProcessingError("file archive input is invalid")
-            local_path = _local_attachment_path(cleanup_paths)
-            try:
-                drive_url = file_archive.ensure_drive_url(
-                    selected_input.value,
-                    local_path,
-                    existing_url=current.file_drive_url,
-                )
-            except (PermanentProcessingError, RetryableProcessingError):
-                raise
-            except Exception as exc:
-                raise RetryableProcessingError("file archive failed") from exc
-            if not isinstance(drive_url, str) or not drive_url.strip():
-                raise RetryableProcessingError("file archive returned an invalid URL")
-            current = replace(
-                current,
-                body_text=None,
-                file_drive_url=drive_url.strip(),
-                content_mode=ContentMode.FILE_LINK_ONLY,
-            )
-            file_link_ready = True
-
         if not current.allow_ai:
             final = replace(
                 _cleared_analysis_record(current),

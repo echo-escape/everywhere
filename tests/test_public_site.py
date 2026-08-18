@@ -212,6 +212,37 @@ def test_public_modes_serialize_exact_v2_contract(
     assert item.file_drive_url == file_url
 
 
+def test_summary_only_public_file_keeps_analysis_without_a_drive_link() -> None:
+    private_fields = make_record(
+        **{
+            "资料标题": "AI 文件标题",
+            "中文摘要": "AI 文件摘要",
+            "附件": [{"file_token": "raw-base-attachment-token"}],
+        }
+    )
+    with pytest.raises(PublicExportError):
+        build_public_snapshot(FakePublicSource([private_fields]))
+
+    item = build_public_snapshot(
+        FakePublicSource(
+            [
+                make_record(
+                    **{
+                        "资料标题": "AI 文件标题",
+                        "中文摘要": "AI 文件摘要",
+                    }
+                )
+            ]
+        )
+    ).items[0]
+
+    assert item.title == "AI 文件标题"
+    assert item.summary_zh == "AI 文件摘要"
+    assert item.key_points_zh == ("观点一",)
+    assert item.file_drive_url is None
+    assert item.content_mode == "summary_only"
+
+
 @pytest.mark.parametrize(
     ("mode", "body", "file_url", "error_field"),
     [

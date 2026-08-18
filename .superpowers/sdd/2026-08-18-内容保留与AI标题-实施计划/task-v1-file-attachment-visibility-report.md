@@ -1,0 +1,68 @@
+# V1 普通文件附件可见性实施报告
+
+日期：2026-08-19
+分支：`codex/v1.2-content-retention`
+范围：仅离线测试与代码/文档修改；未调用真实飞书写入、worker、push 或 deploy。
+
+## 状态
+
+已完成 V1 普通文件保留边界：
+
+- 非图片 attachment 的 retention policy 为 `summary_only`，`requires_drive_link=False`。
+- processor 仍可临时下载/解析文件并调用 AI，但最终记录写入 AI 标题、摘要和结构化分析，`body_text=None`、`file_drive_url=None`、`content_mode=summary_only`。
+- 原始 Base `attachment` 对象保持不变；注入会失败的 archive 在有/无 `LARK_DRIVE_BASE_URL` 时均未被调用。
+- `ContentMode.FILE_LINK_ONLY`、`FileArchive`、`LarkDriveArchive` 和合法 V2 public schema/渲染兼容测试保留。
+- `LarkDriveArchive` 的 V2 路径不再把 Base attachment `file_token` 直拼为 URL；没有既有合法 Drive URL 时统一要求真实 upload runner，并使用上传响应 token。
+- public snapshot/export/website 对 V1 summary-only 文件不渲染文件链接或 Base 附件字段；V2 合法 `file_link_only` 链接渲染仍保留。
+- PRD、README、操作手册已明确：V2 必须真实上传并使用上传返回 token/真实链接，禁止复用 Base attachment token 拼接 `/file/{token}`。
+
+## TDD 证据
+
+RED：
+
+```text
+uv run pytest -q tests/test_retention.py::test_regular_attachment_is_summary_only_without_drive_archive tests/test_processor.py::test_regular_file_is_summary_only_and_never_calls_archive
+3 failed
+```
+
+失败原因分别是旧策略返回 `FILE_LINK_ONLY`，以及 processor 因旧 archive 约束进入 `Failed`。
+
+GREEN：
+
+```text
+uv run pytest -q tests/test_retention.py::test_regular_attachment_is_summary_only_without_drive_archive tests/test_processor.py::test_regular_file_is_summary_only_and_never_calls_archive
+3 passed
+```
+
+## 主要变更
+
+- `src/knowledge_worker/retention.py`
+- `src/knowledge_worker/processor.py`
+- `tests/test_retention.py`
+- `tests/test_processor.py`
+- `tests/test_public_site.py`
+- `tests/test_export_public_snapshot.py`
+- `web/tests/fixtures/snapshot.json`
+- `web/tests/build-site.mjs`
+- `docs/superpowers/specs/2026-08-18-内容保留与AI标题-PRD.md`
+- `README.md`
+- `docs/OPERATIONS_MANUAL.md`
+
+## 验证记录
+
+- 基线 Python：`431 passed`。
+- retention + processor：`46 passed`。
+- retention + processor + LarkDrive + public/export：`116 passed`。
+- Python 全量：`434 passed`。
+- public site + export：`51 passed`。
+- web `pnpm test`：通过，含 fixture 和默认快照 Astro build。
+- web `pnpm build`：通过。
+- `uv run python -m compileall -q src tests`：通过。
+- `uv lock --check`：通过。
+- `git diff --check`：通过。
+
+## Concerns
+
+- 当前环境 Python 为 3.14；项目声明支持 Python 3.11+，未在其他 Python 小版本做矩阵验证。
+- V2 Drive adapter 仍是 provisional，真实上传/权限/返回 token 未在本任务验证。
+- public schema 为兼容 V2 仍包含 `file_drive_url` 字段，但 V1 普通文件值必须为 `null`，网站不渲染该字段。

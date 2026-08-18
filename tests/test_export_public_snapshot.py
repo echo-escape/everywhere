@@ -77,6 +77,9 @@ def test_export_snapshot_writes_only_approved_public_contract(tmp_path: Path) ->
     assert payload["generated_at"] == "2026-08-18T08:00:00Z"
     assert payload["schema_version"] == 2
     assert len(payload["items"]) == 1
+    assert payload["items"][0]["content_mode"] == "summary_only"
+    assert payload["items"][0]["body_text"] is None
+    assert payload["items"][0]["file_drive_url"] is None
     assert "文本摘录" not in output.read_text(encoding="utf-8")
     assert "备注" not in output.read_text(encoding="utf-8")
 

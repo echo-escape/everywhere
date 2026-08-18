@@ -47,31 +47,41 @@ def test_existing_valid_drive_url_is_reused_without_runner(tmp_path: Path) -> No
     assert calls == []
 
 
-def test_attachment_file_token_builds_canonical_url_without_upload(
-    tmp_path: Path,
-) -> None:
+def test_attachment_file_token_still_requires_real_upload(tmp_path: Path) -> None:
+    relative, path = _workspace_file(tmp_path)
     calls: list[tuple[object, ...]] = []
+    try:
+        archive = LarkDriveArchive(
+            base_url="https://example.feishu.cn",
+            runner=lambda *args: (calls.append(args), {"ok": True, "data": {"file_token": "uploaded-token"}})[1],
+        )
+
+        result = archive.ensure_drive_url(
+            AttachmentRef(name="report.pdf", file_token="base-attachment-token"),
+            path,
+        )
+    finally:
+        _remove_workspace_file(path)
+
+    assert result == "https://example.feishu.cn/file/uploaded-token"
+    assert len(calls) == 1
+    assert calls[0][0][3] == relative.as_posix()
+
+
+def test_uploaded_file_token_is_url_path_encoded(tmp_path: Path) -> None:
+    _, path = _workspace_file(tmp_path)
     archive = LarkDriveArchive(
         base_url="https://example.feishu.cn",
-        runner=lambda *args: calls.append(args),
+        runner=lambda *args: {"ok": True, "data": {"file_token": "box/token with space"}},
     )
 
-    result = archive.ensure_drive_url(
-        AttachmentRef(name="report.pdf", file_token="box_token"),
-        tmp_path / "report.pdf",
-    )
-
-    assert result == "https://example.feishu.cn/file/box_token"
-    assert calls == []
-
-
-def test_attachment_file_token_is_url_path_encoded(tmp_path: Path) -> None:
-    archive = LarkDriveArchive(base_url="https://example.feishu.cn")
-
-    result = archive.ensure_drive_url(
-        AttachmentRef(name="report.pdf", file_token="box/token with space"),
-        tmp_path / "report.pdf",
-    )
+    try:
+        result = archive.ensure_drive_url(
+            AttachmentRef(name="report.pdf", file_token="base-token"),
+            path,
+        )
+    finally:
+        _remove_workspace_file(path)
 
     assert result == "https://example.feishu.cn/file/box%2Ftoken%20with%20space"
 

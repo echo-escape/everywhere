@@ -21,12 +21,12 @@ def test_text_retention_boundary_is_inclusive_at_1500() -> None:
     assert over_limit == RetentionDecision(ContentMode.SUMMARY_ONLY, None, False)
 
 
-def test_non_image_attachment_is_always_file_link_only() -> None:
+def test_regular_attachment_is_summary_only_without_drive_archive() -> None:
     decision = decide_retention(
         input_kind="attachment", content_type="pdf", text="短正文"
     )
 
-    assert decision == RetentionDecision(ContentMode.FILE_LINK_ONLY, None, True)
+    assert decision == RetentionDecision(ContentMode.SUMMARY_ONLY, None, False)
 
 
 def test_image_attachment_uses_text_threshold() -> None:
