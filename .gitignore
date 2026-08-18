@@ -9,3 +9,5 @@ dist/
 web/node_modules/
 web/.astro/
 web/dist/
+.vercel/
+web/.vercel/
