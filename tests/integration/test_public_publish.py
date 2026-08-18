@@ -21,6 +21,9 @@ PUBLIC_FIELDS = (
     "待办/后续研究",
     "局限性说明",
     "原始链接",
+    "内容保留模式",
+    "正文",
+    "文件云盘链接",
 )
 
 
@@ -48,6 +51,9 @@ def _record(record_id: str, **fields: object) -> PublicSourceRecord:
             "资料标题": f"标题 {record_id}",
             "中文摘要": f"摘要 {record_id}",
             "分析时间": "2026-08-18T08:00:00+08:00",
+            "内容保留模式": "summary_only",
+            "正文": None,
+            "文件云盘链接": None,
             **fields,
         },
     )
@@ -66,6 +72,7 @@ def test_public_export_and_publish_pipeline_only_builds_approved_records(
             ),
             _record("rec-private", **{"公开展示": False}),
             _record("rec-pending", **{"状态": "Pending"}),
+            _record("rec-ai-skipped", **{"状态": "AI skipped"}),
         ]
     )
     snapshot = build_public_snapshot(source, generated_at="2026-08-18T00:00:00Z")
@@ -108,6 +115,7 @@ def test_public_export_and_publish_pipeline_only_builds_approved_records(
     assert calls[0][1].get("DEEPSEEK_API_KEY") is None
     assert calls[1][1]["VERCEL_TOKEN"] == "vercel-secret"
     payload = json.loads((tmp_path / "web" / "dist" / "snapshot.json").read_text())
+    assert payload["schema_version"] == 2
     assert [item["title"] for item in payload["items"]] == ["公开标题"]
     assert "rec-public" not in json.dumps(payload, ensure_ascii=False)
     assert "rec-private" not in json.dumps(payload, ensure_ascii=False)

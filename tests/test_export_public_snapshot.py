@@ -23,6 +23,9 @@ PUBLIC_FIELDS = (
     "待办/后续研究",
     "局限性说明",
     "原始链接",
+    "内容保留模式",
+    "正文",
+    "文件云盘链接",
 )
 
 
@@ -53,6 +56,9 @@ def make_record(record_id: str = "rec-public", *, title: str = "公开标题") -
             "待办/后续研究": ["后续"],
             "局限性说明": "有限",
             "原始链接": "https://example.com",
+            "内容保留模式": "summary_only",
+            "正文": None,
+            "文件云盘链接": None,
             "文本摘录": "不得写入快照",
             "备注": "不得写入快照",
         },
@@ -71,6 +77,7 @@ def test_export_snapshot_writes_only_approved_public_contract(tmp_path: Path) ->
     assert changed is True
     payload = json.loads(output.read_text(encoding="utf-8"))
     assert payload["generated_at"] == "2026-08-18T08:00:00Z"
+    assert payload["schema_version"] == 2
     assert len(payload["items"]) == 1
     assert "文本摘录" not in output.read_text(encoding="utf-8")
     assert "备注" not in output.read_text(encoding="utf-8")

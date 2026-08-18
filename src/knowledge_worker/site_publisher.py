@@ -35,6 +35,9 @@ _ITEM_KEYS = {
     "follow_up_items_zh",
     "limitations_zh",
     "original_url",
+    "body_text",
+    "file_drive_url",
+    "content_mode",
 }
 _FORBIDDEN_JSON_KEYS = {
     "base_record_id",

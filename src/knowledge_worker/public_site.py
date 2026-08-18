@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 from .ports import PublicKnowledgeSource
 
 
-_SCHEMA_VERSION: Final = 1
+_SCHEMA_VERSION: Final = 2
 _STATUS_FIELD: Final = "状态"
 _PUBLIC_FIELD: Final = "公开展示"
 _TITLE_FIELD: Final = "资料标题"
@@ -27,6 +27,32 @@ _TOPIC_TAGS_FIELD: Final = "主题标签"
 _FOLLOW_UP_FIELD: Final = "待办/后续研究"
 _LIMITATIONS_FIELD: Final = "局限性说明"
 _ORIGINAL_URL_FIELD: Final = "原始链接"
+_BODY_FIELD: Final = "正文"
+_FILE_DRIVE_URL_FIELD: Final = "文件云盘链接"
+_CONTENT_MODE_FIELD: Final = "内容保留模式"
+_FULL_TEXT_MODE: Final = "full_text"
+_SUMMARY_ONLY_MODE: Final = "summary_only"
+_FILE_LINK_ONLY_MODE: Final = "file_link_only"
+_ALLOWED_DRIVE_DOMAINS: Final = ("feishu.cn", "larksuite.com", "doubao.com")
+_FULL_TEXT_LIMIT: Final = 1500
+
+_REQUIRED_PUBLIC_FIELDS: Final = (
+    _STATUS_FIELD,
+    _PUBLIC_FIELD,
+    _TITLE_FIELD,
+    _SOURCE_FIELD,
+    _CAPTURED_AT_FIELD,
+    _ANALYZED_AT_FIELD,
+    _SUMMARY_FIELD,
+    _KEY_POINTS_FIELD,
+    _TOPIC_TAGS_FIELD,
+    _FOLLOW_UP_FIELD,
+    _LIMITATIONS_FIELD,
+    _ORIGINAL_URL_FIELD,
+    _BODY_FIELD,
+    _FILE_DRIVE_URL_FIELD,
+    _CONTENT_MODE_FIELD,
+)
 
 _PUBLIC_ITEM_KEYS: Final = frozenset(
     {
@@ -40,6 +66,9 @@ _PUBLIC_ITEM_KEYS: Final = frozenset(
         "follow_up_items_zh",
         "limitations_zh",
         "original_url",
+        "body_text",
+        "file_drive_url",
+        "content_mode",
     }
 )
 
@@ -77,6 +106,9 @@ class PublicKnowledgeItem:
     follow_up_items_zh: tuple[str, ...] = field(default_factory=tuple)
     limitations_zh: str | None = None
     original_url: str | None = None
+    body_text: str | None = None
+    file_drive_url: str | None = None
+    content_mode: str = _SUMMARY_ONLY_MODE
 
     def __post_init__(self) -> None:
         for field_name in (
@@ -117,8 +149,9 @@ def build_public_snapshot(
         field_names = tuple(source.public_field_names())
     except AttributeError as exc:
         raise PublicExportError("public source does not expose its field schema") from exc
-    if _PUBLIC_FIELD not in field_names:
-        raise PublicExportError(f"public field schema is missing {_PUBLIC_FIELD}")
+    missing_fields = [field for field in _REQUIRED_PUBLIC_FIELDS if field not in field_names]
+    if missing_fields:
+        raise PublicExportError(f"public field schema is missing {missing_fields[0]}")
 
     try:
         records: Iterable[PublicSourceRecord] = source.iter_public_source_records()
@@ -148,6 +181,7 @@ def build_public_snapshot(
         original_url, had_invalid_url = _public_url(fields.get(_ORIGINAL_URL_FIELD))
         if had_invalid_url:
             invalid_url_count += 1
+        content_mode, body_text, file_drive_url = _public_content(fields, slug)
 
         items.append(
             PublicKnowledgeItem(
@@ -161,6 +195,9 @@ def build_public_snapshot(
                 follow_up_items_zh=_public_string_list(fields.get(_FOLLOW_UP_FIELD)),
                 limitations_zh=_optional_text(fields.get(_LIMITATIONS_FIELD)),
                 original_url=original_url,
+                body_text=body_text,
+                file_drive_url=file_drive_url,
+                content_mode=content_mode,
             )
         )
 
@@ -213,6 +250,9 @@ def _item_payload(item: PublicKnowledgeItem) -> dict[str, object]:
         "follow_up_items_zh": list(item.follow_up_items_zh),
         "limitations_zh": item.limitations_zh,
         "original_url": item.original_url,
+        "body_text": item.body_text,
+        "file_drive_url": item.file_drive_url,
+        "content_mode": item.content_mode,
     }
 
 
@@ -300,3 +340,63 @@ def _public_url(value: object) -> tuple[str | None, bool]:
     if parsed.scheme.lower() in {"http", "https"} and parsed.netloc:
         return url, False
     return None, True
+
+
+def _public_content(
+    fields: Mapping[str, object], slug: str
+) -> tuple[str, str | None, str | None]:
+    mode = fields.get(_CONTENT_MODE_FIELD)
+    body = fields.get(_BODY_FIELD)
+    file_url = fields.get(_FILE_DRIVE_URL_FIELD)
+
+    if mode not in (_FULL_TEXT_MODE, _SUMMARY_ONLY_MODE, _FILE_LINK_ONLY_MODE):
+        raise PublicExportError(f"public record {slug} has invalid {_CONTENT_MODE_FIELD}")
+
+    if mode == _FULL_TEXT_MODE:
+        if not isinstance(body, str) or not body.strip() or len(body) > _FULL_TEXT_LIMIT:
+            raise PublicExportError(f"public record {slug} has invalid {_BODY_FIELD}")
+        if file_url is not None:
+            raise PublicExportError(
+                f"public record {slug} has invalid {_FILE_DRIVE_URL_FIELD} for {_CONTENT_MODE_FIELD}"
+            )
+        return mode, body, None
+
+    if mode == _SUMMARY_ONLY_MODE:
+        if body is not None or file_url is not None:
+            raise PublicExportError(
+                f"public record {slug} has invalid content fields for {_CONTENT_MODE_FIELD}"
+            )
+        return mode, None, None
+
+    if body is not None:
+        raise PublicExportError(
+            f"public record {slug} has invalid {_BODY_FIELD} for {_CONTENT_MODE_FIELD}"
+        )
+    if not _is_safe_drive_url(file_url):
+        raise PublicExportError(f"public record {slug} has invalid {_FILE_DRIVE_URL_FIELD}")
+    return mode, None, file_url
+
+
+def _is_safe_drive_url(value: object) -> bool:
+    if not isinstance(value, str) or not value:
+        return False
+    try:
+        parsed = urlsplit(value)
+        port = parsed.port
+    except ValueError:
+        return False
+    hostname = parsed.hostname
+    if (
+        parsed.scheme.lower() != "https"
+        or hostname is None
+        or parsed.username is not None
+        or parsed.password is not None
+        or port is not None
+        or not parsed.path.startswith("/file/")
+    ):
+        return False
+    hostname = hostname.lower()
+    return any(
+        hostname == domain or hostname.endswith(f".{domain}")
+        for domain in _ALLOWED_DRIVE_DOMAINS
+    )

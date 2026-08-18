@@ -28,6 +28,9 @@ PUBLIC_FIELDS = (
     "待办/后续研究",
     "局限性说明",
     "原始链接",
+    "内容保留模式",
+    "正文",
+    "文件云盘链接",
 )
 
 
@@ -57,6 +60,9 @@ def make_record(record_id: str = "rec-public", **overrides: object) -> PublicSou
         "待办/后续研究": ["继续研究"],
         "局限性说明": "样本有限",
         "原始链接": "https://example.com/source",
+        "内容保留模式": "summary_only",
+        "正文": None,
+        "文件云盘链接": None,
         "文本摘录": "必须被过滤的私密内容",
         "备注": "必须被过滤的备注",
         "运行 ID": "private-run-id",
@@ -98,6 +104,14 @@ def test_missing_public_field_schema_aborts_before_filtering() -> None:
 
     with pytest.raises(PublicExportError, match="公开展示"):
         build_public_snapshot(source)
+
+
+@pytest.mark.parametrize("missing_field", ["内容保留模式", "正文", "文件云盘链接"])
+def test_missing_v2_public_field_schema_aborts_before_filtering(missing_field: str) -> None:
+    fields = tuple(field for field in PUBLIC_FIELDS if field != missing_field)
+
+    with pytest.raises(PublicExportError, match=missing_field):
+        build_public_snapshot(FakePublicSource([make_record()], fields=fields))
 
 
 def test_missing_required_public_fields_abort_the_whole_export() -> None:
@@ -148,6 +162,7 @@ def test_slug_is_stable_and_does_not_expose_record_id() -> None:
     )
     payload = json.loads(serialize_snapshot(snapshot))
 
+    assert payload["schema_version"] == 2
     assert snapshot.items[0].slug == "k-33d3deb7723c"
     assert "rec-public" not in json.dumps(payload, ensure_ascii=False)
     assert set(payload["items"][0]) == {
@@ -161,7 +176,121 @@ def test_slug_is_stable_and_does_not_expose_record_id() -> None:
         "follow_up_items_zh",
         "limitations_zh",
         "original_url",
+        "body_text",
+        "file_drive_url",
+        "content_mode",
     }
+
+
+@pytest.mark.parametrize(
+    ("mode", "body", "file_url"),
+    [
+        ("full_text", "完整正文", None),
+        ("summary_only", None, None),
+        ("file_link_only", None, "https://example.feishu.cn/file/box_1"),
+    ],
+)
+def test_public_modes_serialize_exact_v2_contract(
+    mode: str, body: str | None, file_url: str | None
+) -> None:
+    source = FakePublicSource(
+        [
+            make_record(
+                **{
+                    "内容保留模式": mode,
+                    "正文": body,
+                    "文件云盘链接": file_url,
+                }
+            )
+        ]
+    )
+
+    snapshot = build_public_snapshot(source, generated_at="2026-08-18T08:00:00Z")
+    item = snapshot.items[0]
+
+    assert item.content_mode == mode
+    assert item.body_text == body
+    assert item.file_drive_url == file_url
+
+
+@pytest.mark.parametrize(
+    ("mode", "body", "file_url", "error_field"),
+    [
+        ("full_text", None, None, "正文"),
+        ("full_text", "x" * 1501, None, "正文"),
+        ("full_text", "正文", "https://example.feishu.cn/file/box_1", "文件云盘链接"),
+        ("summary_only", "正文", None, "内容保留模式"),
+        ("summary_only", None, "https://example.feishu.cn/file/box_1", "内容保留模式"),
+        ("file_link_only", "正文", "https://example.feishu.cn/file/box_1", "正文"),
+        ("file_link_only", None, None, "文件云盘链接"),
+        ("file_link_only", None, "http://example.feishu.cn/file/box_1", "文件云盘链接"),
+        ("file_link_only", None, "https://evil.example/file/box_1", "文件云盘链接"),
+        ("file_link_only", None, "https://example.feishu.cn/share/box_1", "文件云盘链接"),
+        ("unknown_mode", None, None, "内容保留模式"),
+    ],
+)
+def test_invalid_public_content_combinations_abort_export(
+    mode: str, body: str | None, file_url: str | None, error_field: str
+) -> None:
+    source = FakePublicSource(
+        [
+            make_record(
+                **{
+                    "内容保留模式": mode,
+                    "正文": body,
+                    "文件云盘链接": file_url,
+                }
+            )
+        ]
+    )
+
+    with pytest.raises(PublicExportError, match=error_field):
+        build_public_snapshot(source)
+
+
+@pytest.mark.parametrize(
+    "host",
+    ["feishu.cn", "sub.feishu.cn", "larksuite.com", "sub.larksuite.com", "doubao.com", "sub.doubao.com"],
+)
+def test_file_link_only_accepts_allowed_drive_domains(host: str) -> None:
+    source = FakePublicSource(
+        [
+            make_record(
+                **{
+                    "内容保留模式": "file_link_only",
+                    "正文": None,
+                    "文件云盘链接": f"https://{host}/file/box_1",
+                }
+            )
+        ]
+    )
+
+    item = build_public_snapshot(source).items[0]
+
+    assert item.file_drive_url == f"https://{host}/file/box_1"
+
+
+def test_serialized_v2_item_never_contains_raw_private_fields() -> None:
+    source = FakePublicSource(
+        [
+            make_record(
+                **{
+                    "附件": [{"file_token": "raw-attachment-token"}],
+                    "文件 token": "raw-file-token",
+                    "临时 URL": "https://tmp.example/private-token",
+                    "错误信息": "private-processing-error",
+                }
+            )
+        ]
+    )
+
+    serialized = serialize_snapshot(build_public_snapshot(source))
+
+    assert "raw-attachment-token" not in serialized
+    assert "raw-file-token" not in serialized
+    assert "tmp.example" not in serialized
+    assert "private-processing-error" not in serialized
+    assert "必须被过滤的私密内容" not in serialized
 
 
 def test_hash_slug_collision_aborts_the_export(monkeypatch: pytest.MonkeyPatch) -> None:
