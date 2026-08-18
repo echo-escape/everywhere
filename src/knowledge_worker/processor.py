@@ -92,8 +92,8 @@ def process_record(
                 lock_time=now,
                 retry_after=claimed.retry_after,
                 error=claimed.error,
-                allow_ai=record.allow_ai is not False,
-                public_visible=record.public_visible is not False,
+                allow_ai=claimed.allow_ai is not False,
+                public_visible=claimed.public_visible is not False,
             )
 
         extracted = extract_input(

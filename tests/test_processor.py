@@ -40,7 +40,7 @@ class FakeRepository:
         if self._claim_result in {None, False}:
             return None
         claimed = replace(
-            self._claim_result if isinstance(self._claim_result, KnowledgeRecord) else KnowledgeRecord(id=record_id),
+            self._claim_result if isinstance(self._claim_result, KnowledgeRecord) else record,
             id=record_id,
             status=Status.PROCESSING,
             run_id=run_id,
@@ -543,13 +543,19 @@ def test_ai_skipped_clears_previous_analysis_fields(
 
 
 def test_null_switches_become_true_on_success(
-    fake_repo: FakeRepository,
     fake_model: FakeModel,
     fake_clock: FakeClock,
     worker_config: WorkerConfig,
     monkeypatch: pytest.MonkeyPatch,
 ):
     _patch_extract(monkeypatch, text="短正文", content_type="excerpt")
+    fake_repo = FakeRepository(
+        claim_result=KnowledgeRecord(
+            id="rec_1",
+            allow_ai=None,
+            public_visible=None,
+        )
+    )
     record = KnowledgeRecord(
         id="rec_1",
         text_excerpt="短正文",
@@ -567,6 +573,41 @@ def test_null_switches_become_true_on_success(
 
     assert outcome.record.allow_ai is True
     assert outcome.record.public_visible is True
+
+
+def test_authoritative_claim_false_switches_override_stale_record(
+    fake_model: FakeModel,
+    fake_clock: FakeClock,
+    worker_config: WorkerConfig,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    _patch_extract(monkeypatch, text="短正文", content_type="excerpt")
+    fake_repo = FakeRepository(
+        claim_result=KnowledgeRecord(
+            id="rec_1",
+            allow_ai=False,
+            public_visible=False,
+        )
+    )
+    stale_record = KnowledgeRecord(
+        id="rec_1",
+        text_excerpt="短正文",
+        allow_ai=None,
+        public_visible=True,
+    )
+
+    outcome = process_record(
+        stale_record,
+        fake_repo,
+        fake_model,
+        config=worker_config,
+        clock=fake_clock,
+    )
+
+    assert fake_model.calls == 0
+    assert outcome.status is Status.AI_SKIPPED
+    assert outcome.record.allow_ai is False
+    assert outcome.record.public_visible is False
 
 
 def test_explicit_false_switches_are_not_overwritten(
