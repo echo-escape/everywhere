@@ -60,6 +60,7 @@ class FakeModel:
         error: Exception | None = None,
     ) -> None:
         self._result = result or AnalysisResult(
+            title_zh="AI标题",
             summary_zh="总结",
             key_points_zh=("要点 1",),
             topic_tags_zh=("标签",),
@@ -133,6 +134,7 @@ def _record_with_previous_analysis(**overrides: object) -> KnowledgeRecord:
     base = KnowledgeRecord(
         id="rec_1",
         text_excerpt="摘录",
+        allow_ai=True,
         status=Status.PENDING,
         summary_zh="旧摘要",
         key_points_zh=("旧要点",),
@@ -306,7 +308,9 @@ def test_permanent_failure_is_terminal_and_cleans_up_temp_files(
     )
 
     outcome = process_record(
-        KnowledgeRecord(id="rec_1", text_excerpt="摘录", status=Status.PENDING),
+        KnowledgeRecord(
+            id="rec_1", text_excerpt="摘录", allow_ai=True, status=Status.PENDING
+        ),
         fake_repo,
         failing_model,
         config=worker_config,
@@ -335,6 +339,7 @@ def test_live_processing_lock_is_skipped_without_saving_or_model_call(
     record = KnowledgeRecord(
         id="rec_1",
         text_excerpt="摘录",
+        allow_ai=True,
         status=Status.PROCESSING,
         lock_time=fake_clock.utcnow() - timedelta(minutes=5),
     )
@@ -363,6 +368,7 @@ def test_stale_processing_lock_is_reclaimed_and_completed(
     record = KnowledgeRecord(
         id="rec_1",
         text_excerpt="摘录",
+        allow_ai=True,
         status=Status.PROCESSING,
         lock_time=fake_clock.utcnow() - timedelta(minutes=31),
     )
@@ -403,6 +409,7 @@ def test_success_writes_title_and_content_metadata_and_cleans_up(
     record = KnowledgeRecord(
         id="rec_1",
         text_excerpt="原始摘录",
+        allow_ai=True,
         original_link="https://example.com/post",
         source="web",
         status=Status.PENDING,
@@ -418,7 +425,7 @@ def test_success_writes_title_and_content_metadata_and_cleans_up(
 
     assert outcome.status is Status.COMPLETED
     saved = fake_repo.saved_records[-1]
-    assert saved.title == "页面标题"
+    assert saved.title == "AI标题"
     assert saved.content_type == "html"
     assert saved.extracted_char_count == len(text)
     assert saved.content_hash == content_hash(text)
@@ -445,6 +452,7 @@ def test_third_retryable_failure_becomes_failed(
     record = KnowledgeRecord(
         id="rec_1",
         text_excerpt="摘录",
+        allow_ai=True,
         status=Status.RETRY_WAITING,
         retry_after=fake_clock.utcnow() - timedelta(seconds=1),
         retry_count=2,

@@ -15,6 +15,7 @@ from .errors import PermanentProcessingError, RetryableProcessingError
 from .ports import ModelClient
 
 _EXPECTED_KEYS = (
+    "title_zh",
     "summary_zh",
     "key_points_zh",
     "topic_tags_zh",
@@ -24,10 +25,11 @@ _EXPECTED_KEYS = (
 _LIST_KEYS = ("key_points_zh", "topic_tags_zh", "follow_up_items_zh")
 _SCALAR_KEYS = ("summary_zh", "limitations_zh")
 _JSON_SCHEMA_INSTRUCTION = (
-    "请只返回有效 JSON 对象，且必须包含以下五个键："
-    "summary_zh、key_points_zh、topic_tags_zh、"
+    "请只返回有效 JSON 对象，且必须包含以下六个键："
+    "title_zh、summary_zh、key_points_zh、topic_tags_zh、"
     "follow_up_items_zh、limitations_zh。"
-    "summary_zh 和 limitations_zh 必须是字符串；"
+    "title_zh、summary_zh 和 limitations_zh 必须是字符串；"
+    "title_zh 规范化后不能为空且最长 120 个字符；"
     "key_points_zh、topic_tags_zh、follow_up_items_zh 必须是字符串数组。"
 )
 
@@ -43,7 +45,7 @@ def _as_string_list(payload: object, *, field_name: str) -> tuple[str, ...]:
 
 
 def parse_analysis_response(payload: str) -> AnalysisResult:
-    """Validate the exact five-key JSON schema and return an immutable result."""
+    """Validate the exact six-key JSON schema and return an immutable result."""
     try:
         parsed = json.loads(payload)
     except json.JSONDecodeError as exc:
@@ -54,7 +56,16 @@ def parse_analysis_response(payload: str) -> AnalysisResult:
 
     parsed_keys = tuple(parsed.keys())
     if set(parsed_keys) != set(_EXPECTED_KEYS) or len(parsed_keys) != len(_EXPECTED_KEYS):
-        raise RetryableProcessingError("analysis response must contain exactly the expected five keys")
+        raise RetryableProcessingError("analysis response must contain exactly the expected six keys")
+
+    title = parsed["title_zh"]
+    if not isinstance(title, str):
+        raise RetryableProcessingError("analysis field title_zh must be a string")
+    title = title.strip()
+    if not title:
+        raise RetryableProcessingError("analysis field title_zh must not be empty")
+    if len(title) > 120:
+        raise RetryableProcessingError("analysis field title_zh must be at most 120 characters")
 
     scalars: dict[str, str] = {}
     for field_name in _SCALAR_KEYS:
@@ -69,6 +80,7 @@ def parse_analysis_response(payload: str) -> AnalysisResult:
     }
 
     return AnalysisResult(
+        title_zh=title,
         summary_zh=scalars["summary_zh"],
         key_points_zh=lists["key_points_zh"],
         topic_tags_zh=lists["topic_tags_zh"],

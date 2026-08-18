@@ -8,9 +8,10 @@ from pathlib import Path
 from typing import Iterable
 from uuid import uuid4
 
+from .analysis import analyze_text
 from .config import WorkerConfig
-from .content import build_title, chunk_text, content_hash, normalize_text
-from .domain import AnalysisResult, KnowledgeRecord, Status, idempotency_key, is_due, is_stale_lock, select_input
+from .content import build_title, content_hash, normalize_text
+from .domain import KnowledgeRecord, Status, idempotency_key, is_due, is_stale_lock, select_input
 from .errors import NeedsInputError, PermanentProcessingError, RetryableProcessingError
 from .extractors import extract_input
 from .ports import Clock, KnowledgeRepository, ModelClient
@@ -132,13 +133,14 @@ def process_record(
             repository.save_record(final)
             return ProcessOutcome(final)
 
-        analysis = _analyze_text(
+        analysis = analyze_text(
             normalized_text,
             model_client=model_client,
             max_text_chars=worker_config.max_text_chars,
         )
         final = replace(
             current,
+            title=analysis.title_zh,
             status=Status.COMPLETED,
             run_id=None,
             lock_time=None,
@@ -204,19 +206,6 @@ def process_record(
         _cleanup_paths(cleanup_paths)
 
 
-def _analyze_text(
-    text: str,
-    *,
-    model_client: ModelClient,
-    max_text_chars: int,
-) -> AnalysisResult:
-    chunks = chunk_text(text, max_chars=max_text_chars) or [text]
-    results = [model_client.analyze(chunk) for chunk in chunks]
-    if not all(isinstance(result, AnalysisResult) for result in results):
-        raise RetryableProcessingError("analysis result was invalid")
-    return _merge_analysis(results)
-
-
 def _cleared_analysis_record(record: KnowledgeRecord) -> KnowledgeRecord:
     return replace(
         record,
@@ -228,43 +217,6 @@ def _cleared_analysis_record(record: KnowledgeRecord) -> KnowledgeRecord:
         analyzed_at=None,
         analysis_schema_version=None,
     )
-
-
-def _merge_analysis(results: Iterable[AnalysisResult]) -> AnalysisResult:
-    collected = tuple(results)
-    if not collected:
-        return AnalysisResult()
-    if len(collected) == 1:
-        return collected[0]
-
-    return AnalysisResult(
-        summary_zh="\n\n".join(
-            result.summary_zh for result in collected if result.summary_zh
-        ),
-        key_points_zh=_merge_unique(
-            item for result in collected for item in result.key_points_zh
-        ),
-        topic_tags_zh=_merge_unique(
-            item for result in collected for item in result.topic_tags_zh
-        ),
-        follow_up_items_zh=_merge_unique(
-            item for result in collected for item in result.follow_up_items_zh
-        ),
-        limitations_zh="\n\n".join(
-            result.limitations_zh for result in collected if result.limitations_zh
-        ),
-    )
-
-
-def _merge_unique(values: Iterable[str]) -> tuple[str, ...]:
-    seen: set[str] = set()
-    merged: list[str] = []
-    for value in values:
-        if value not in seen:
-            seen.add(value)
-            merged.append(value)
-    return tuple(merged)
-
 
 def _title_filename(record: KnowledgeRecord) -> str:
     if record.attachment is not None and record.attachment.name is not None:

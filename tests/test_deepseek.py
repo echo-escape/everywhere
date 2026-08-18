@@ -58,6 +58,7 @@ def test_parse_analysis_response_converts_json_lists_to_tuples() -> None:
     result = parse_analysis_response(
         json.dumps(
             {
+                "title_zh": "自动标题",
                 "summary_zh": "摘要",
                 "key_points_zh": ["要点一", "要点二"],
                 "topic_tags_zh": ["主题"],
@@ -69,6 +70,7 @@ def test_parse_analysis_response_converts_json_lists_to_tuples() -> None:
     )
 
     assert result == AnalysisResult(
+        title_zh="自动标题",
         summary_zh="摘要",
         key_points_zh=("要点一", "要点二"),
         topic_tags_zh=("主题",),
@@ -85,6 +87,7 @@ def test_parse_analysis_response_converts_json_lists_to_tuples() -> None:
         json.dumps({"summary_zh": "only missing fields"}),
         json.dumps(
             {
+                "title_zh": "自动标题",
                 "summary_zh": "摘要",
                 "key_points_zh": ["要点"],
                 "topic_tags_zh": ["主题"],
@@ -96,6 +99,7 @@ def test_parse_analysis_response_converts_json_lists_to_tuples() -> None:
         ),
         json.dumps(
             {
+                "title_zh": "自动标题",
                 "summary_zh": "摘要",
                 "key_points_zh": ["要点", 3],
                 "topic_tags_zh": ["主题"],
@@ -106,6 +110,7 @@ def test_parse_analysis_response_converts_json_lists_to_tuples() -> None:
         ),
         json.dumps(
             {
+                "title_zh": "自动标题",
                 "summary_zh": None,
                 "key_points_zh": ["要点"],
                 "topic_tags_zh": ["主题"],
@@ -126,6 +131,21 @@ def test_parse_analysis_response_rejects_malformed_or_invalid_schema(
     assert "summary_zh" in str(exc_info.value) or "analysis" in str(exc_info.value)
 
 
+@pytest.mark.parametrize("title", ["", "   ", "题" * 121, None])
+def test_parse_analysis_response_rejects_invalid_title(title: object) -> None:
+    payload = {
+        "title_zh": title,
+        "summary_zh": "摘要",
+        "key_points_zh": [],
+        "topic_tags_zh": [],
+        "follow_up_items_zh": [],
+        "limitations_zh": "",
+    }
+
+    with pytest.raises(RetryableProcessingError):
+        parse_analysis_response(json.dumps(payload, ensure_ascii=False))
+
+
 def test_null_model_client_returns_deterministic_empty_analysis_result() -> None:
     client = NullModelClient()
 
@@ -139,6 +159,7 @@ def test_deepseek_client_uses_configured_request_payload_headers_and_timeout() -
         response=model_response(
             json.dumps(
                 {
+                    "title_zh": "自动标题",
                     "summary_zh": "摘要",
                     "key_points_zh": ["要点"],
                     "topic_tags_zh": ["主题"],
@@ -169,10 +190,11 @@ def test_deepseek_client_uses_configured_request_payload_headers_and_timeout() -
             {
                 "role": "system",
                 "content": (
-                    "请只返回有效 JSON 对象，且必须包含以下五个键："
-                    "summary_zh、key_points_zh、topic_tags_zh、"
+                    "请只返回有效 JSON 对象，且必须包含以下六个键："
+                    "title_zh、summary_zh、key_points_zh、topic_tags_zh、"
                     "follow_up_items_zh、limitations_zh。"
-                    "summary_zh 和 limitations_zh 必须是字符串；"
+                    "title_zh、summary_zh 和 limitations_zh 必须是字符串；"
+                    "title_zh 规范化后不能为空且最长 120 个字符；"
                     "key_points_zh、topic_tags_zh、follow_up_items_zh 必须是字符串数组。"
                 ),
             },
