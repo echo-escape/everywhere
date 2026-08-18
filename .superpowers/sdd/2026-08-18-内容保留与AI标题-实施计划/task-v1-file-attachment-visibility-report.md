@@ -34,6 +34,24 @@ uv run pytest -q tests/test_retention.py::test_regular_attachment_is_summary_onl
 3 passed
 ```
 
+## Fix round：幂等迁移与 serializer 回归（2026-08-19）
+
+本轮先按 TDD 写回归测试并确认 RED：
+
+```text
+uv run pytest -q tests/test_processor.py::test_duplicate_old_file_link_record_is_migrated_to_v1_summary_only tests/test_processor.py::test_duplicate_v1_summary_only_file_still_short_circuits tests/test_lark_cli.py::test_serialize_record_writes_and_clears_v12_managed_fields
+F..
+```
+
+失败点是旧的 `FILE_LINK_ONLY` 文件记录在相同 hash/schema 下被 duplicate 短路，未清理旧 `file_drive_url`。随后采用最小修复：duplicate 短路新增 V1 retention 字段一致性条件；旧文件记录会重处理并迁移为 `summary_only`，已符合 V1 的 summary-only duplicate 仍安全短路。GREEN：
+
+```text
+uv run pytest -q tests/test_processor.py::test_duplicate_old_file_link_record_is_migrated_to_v1_summary_only tests/test_processor.py::test_duplicate_v1_summary_only_file_still_short_circuits tests/test_lark_cli.py::test_serialize_record_writes_and_clears_v12_managed_fields
+3 passed
+```
+
+serializer 回归测试通过实际 `_serialize_record_fields()` 断言：普通文件写回保留原 Base 附件 payload，`正文=None`、`文件云盘链接=None`、`内容保留模式=summary_only`。本轮同时同步 PRD 和旧实施计划 Task 5/6/7/8，明确 V1 Base-only attachment 与 V2 真实 Drive upload 边界。
+
 ## 主要变更
 
 - `src/knowledge_worker/retention.py`

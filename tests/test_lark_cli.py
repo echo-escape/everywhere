@@ -54,8 +54,15 @@ def test_parse_record_preserves_optional_checkbox_state(raw, expected) -> None:
 
 
 def test_serialize_record_writes_and_clears_v12_managed_fields() -> None:
+    attachment = AttachmentRef(
+        name="report.pdf",
+        download_url="https://files.example/report.pdf",
+        file_token="base-attachment-token",
+    )
     record = KnowledgeRecord(
         id="rec_1",
+        status=Status.COMPLETED,
+        attachment=attachment,
         body_text=None,
         file_drive_url=None,
         content_mode=ContentMode.SUMMARY_ONLY,
@@ -69,6 +76,13 @@ def test_serialize_record_writes_and_clears_v12_managed_fields() -> None:
     assert fields["文件云盘链接"] is None
     assert fields["内容保留模式"] == ["summary_only"]
     assert fields["公开展示"] is True
+    assert fields["附件"] == [
+        {
+            "name": "report.pdf",
+            "url": "https://files.example/report.pdf",
+            "file_token": "base-attachment-token",
+        }
+    ]
 
 
 def test_parse_record_maps_base_millisecond_timestamps() -> None:

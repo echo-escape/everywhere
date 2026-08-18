@@ -297,6 +297,79 @@ def test_same_content_and_schema_is_idempotent(
     assert fake_repo.saved_records == []
 
 
+def test_duplicate_old_file_link_record_is_migrated_to_v1_summary_only(
+    fake_repo: FakeRepository,
+    fake_model: FakeModel,
+    fake_clock: FakeClock,
+    worker_config: WorkerConfig,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    text = "同样的文件内容"
+    _patch_extract(monkeypatch, text=text, content_type="pdf")
+    attachment = AttachmentRef(name="report.pdf", file_token="base-attachment-token")
+    record = KnowledgeRecord(
+        id="rec_1",
+        attachment=attachment,
+        allow_ai=True,
+        status=Status.COMPLETED,
+        content_hash=content_hash(text),
+        analysis_schema_version="schema-v1",
+        file_drive_url="https://example.feishu.cn/file/old-v2-link",
+        content_mode=ContentMode.FILE_LINK_ONLY,
+    )
+
+    outcome = process_record(
+        record,
+        fake_repo,
+        fake_model,
+        config=worker_config,
+        clock=fake_clock,
+    )
+
+    assert outcome.status is Status.COMPLETED
+    assert outcome.skipped_duplicate is False
+    assert fake_model.calls == 1
+    assert outcome.record.attachment == attachment
+    assert outcome.record.file_drive_url is None
+    assert outcome.record.content_mode is ContentMode.SUMMARY_ONLY
+    assert fake_repo.saved_records[-1] == outcome.record
+
+
+def test_duplicate_v1_summary_only_file_still_short_circuits(
+    fake_repo: FakeRepository,
+    fake_model: FakeModel,
+    fake_clock: FakeClock,
+    worker_config: WorkerConfig,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    text = "已经符合 V1 的文件内容"
+    _patch_extract(monkeypatch, text=text, content_type="pdf")
+    attachment = AttachmentRef(name="report.pdf", file_token="base-attachment-token")
+    record = KnowledgeRecord(
+        id="rec_1",
+        attachment=attachment,
+        allow_ai=True,
+        status=Status.COMPLETED,
+        content_hash=content_hash(text),
+        analysis_schema_version="schema-v1",
+        file_drive_url=None,
+        content_mode=ContentMode.SUMMARY_ONLY,
+    )
+
+    outcome = process_record(
+        record,
+        fake_repo,
+        fake_model,
+        config=worker_config,
+        clock=fake_clock,
+    )
+
+    assert outcome.status is Status.COMPLETED
+    assert outcome.skipped_duplicate is True
+    assert fake_model.calls == 0
+    assert fake_repo.saved_records == []
+
+
 def test_retryable_error_sets_retry_waiting_and_preserves_input(
     fake_repo: FakeRepository,
     fake_clock: FakeClock,

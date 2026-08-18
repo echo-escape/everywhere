@@ -123,6 +123,13 @@ def process_record(
         current_key = idempotency_key(
             record.id, digest, worker_config.analysis_schema_version
         )
+        retention_is_current = record.file_drive_url is None and (
+            record.content_mode is None
+            or (
+                record.content_mode == decision.mode
+                and record.body_text == decision.body_text
+            )
+        )
 
         if (
             Status(record.status) is Status.COMPLETED
@@ -134,6 +141,7 @@ def process_record(
                 record.analysis_schema_version,
             )
             == current_key
+            and retention_is_current
         ):
             return ProcessOutcome(record, skipped_duplicate=True)
 
