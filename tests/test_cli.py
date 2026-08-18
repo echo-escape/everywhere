@@ -44,7 +44,7 @@ class FakeModel:
 
     def analyze(self, text: str) -> AnalysisResult:
         self.calls += 1
-        return AnalysisResult(summary_zh=text)
+        return AnalysisResult(title_zh="CLI fake title", summary_zh=text)
 
 
 def _config(tmp_path) -> WorkerConfig:

@@ -60,7 +60,7 @@ class FakeModel:
         self.calls += 1
         if self.error is not None:
             raise self.error
-        return AnalysisResult(summary_zh=f"摘要: {text}")
+        return AnalysisResult(title_zh="集成 fake 标题", summary_zh=f"摘要: {text}")
 
 
 @pytest.fixture

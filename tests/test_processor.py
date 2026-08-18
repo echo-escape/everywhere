@@ -10,6 +10,7 @@ from knowledge_worker.domain import AnalysisResult, AttachmentRef, KnowledgeReco
 from knowledge_worker.errors import PermanentProcessingError, RetryableProcessingError
 from knowledge_worker.extractors import ExtractedContent
 from knowledge_worker.processor import process_record
+from knowledge_worker.retention import ContentMode
 
 
 class FakeClock:
@@ -77,6 +78,22 @@ class FakeModel:
         if self._error is not None:
             raise self._error
         return self._result
+
+
+class FakeArchive:
+    def __init__(self, url: str = "https://example.feishu.cn/file/box_1") -> None:
+        self.url = url
+        self.calls: list[tuple[AttachmentRef, Path, str | None]] = []
+
+    def ensure_drive_url(
+        self,
+        attachment: AttachmentRef,
+        local_path: Path,
+        *,
+        existing_url: str | None = None,
+    ) -> str:
+        self.calls.append((attachment, local_path, existing_url))
+        return existing_url or self.url
 
 
 @pytest.fixture
@@ -523,6 +540,313 @@ def test_ai_skipped_clears_previous_analysis_fields(
     assert outcome.status is Status.AI_SKIPPED
     saved = fake_repo.saved_records[-1]
     _assert_analysis_fields_cleared(saved)
+
+
+def test_null_switches_become_true_on_success(
+    fake_repo: FakeRepository,
+    fake_model: FakeModel,
+    fake_clock: FakeClock,
+    worker_config: WorkerConfig,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    _patch_extract(monkeypatch, text="短正文", content_type="excerpt")
+    record = KnowledgeRecord(
+        id="rec_1",
+        text_excerpt="短正文",
+        allow_ai=None,
+        public_visible=None,
+    )
+
+    outcome = process_record(
+        record,
+        fake_repo,
+        fake_model,
+        config=worker_config,
+        clock=fake_clock,
+    )
+
+    assert outcome.record.allow_ai is True
+    assert outcome.record.public_visible is True
+
+
+def test_explicit_false_switches_are_not_overwritten(
+    fake_repo: FakeRepository,
+    fake_model: FakeModel,
+    fake_clock: FakeClock,
+    worker_config: WorkerConfig,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    _patch_extract(monkeypatch, text="短正文", content_type="excerpt")
+    record = KnowledgeRecord(
+        id="rec_1",
+        text_excerpt="短正文",
+        allow_ai=False,
+        public_visible=False,
+    )
+
+    outcome = process_record(
+        record,
+        fake_repo,
+        fake_model,
+        config=worker_config,
+        clock=fake_clock,
+    )
+
+    assert outcome.record.status is Status.AI_SKIPPED
+    assert outcome.record.allow_ai is False
+    assert outcome.record.public_visible is False
+
+
+@pytest.mark.parametrize(
+    ("text", "expected_body", "expected_mode"),
+    [
+        ("字" * 1500, "字" * 1500, ContentMode.FULL_TEXT),
+        ("字" * 1501, None, ContentMode.SUMMARY_ONLY),
+    ],
+)
+def test_retention_boundary_and_ai_title_writeback(
+    text: str,
+    expected_body: str | None,
+    expected_mode: ContentMode,
+    fake_repo: FakeRepository,
+    fake_clock: FakeClock,
+    worker_config: WorkerConfig,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    _patch_extract(monkeypatch, text=text, content_type="excerpt")
+    fake_model = FakeModel(
+        result=AnalysisResult(
+            title_zh="AI 自动标题",
+            summary_zh="总结",
+        )
+    )
+    original_excerpt = "原始摘录"
+    record = KnowledgeRecord(id="rec_1", text_excerpt=original_excerpt)
+
+    outcome = process_record(
+        record,
+        fake_repo,
+        fake_model,
+        config=worker_config,
+        clock=fake_clock,
+    )
+
+    completed = outcome.record
+    assert completed.body_text == expected_body
+    assert completed.content_mode is expected_mode
+    assert completed.title == "AI 自动标题"
+    assert completed.text_excerpt == original_excerpt
+
+
+def test_retention_uses_normalized_text_before_decision(
+    fake_repo: FakeRepository,
+    fake_model: FakeModel,
+    fake_clock: FakeClock,
+    worker_config: WorkerConfig,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    raw_text = "字  字\r\n字"
+    _patch_extract(monkeypatch, text=raw_text, content_type="excerpt")
+    record = KnowledgeRecord(id="rec_1", text_excerpt="摘录")
+
+    outcome = process_record(
+        record,
+        fake_repo,
+        fake_model,
+        config=worker_config,
+        clock=fake_clock,
+    )
+
+    assert fake_model.inputs == ["字 字\n字"]
+    assert outcome.record.body_text == "字 字\n字"
+    assert outcome.record.content_mode is ContentMode.FULL_TEXT
+
+
+def test_file_retention_archives_temp_path_and_clears_body(
+    fake_repo: FakeRepository,
+    fake_clock: FakeClock,
+    worker_config: WorkerConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    temp_path = tmp_path / "report.pdf"
+    temp_path.write_text("文件正文", encoding="utf-8")
+    _patch_extract(
+        monkeypatch,
+        text="文件正文",
+        content_type="pdf",
+        cleanup_paths=(temp_path,),
+    )
+    attachment = AttachmentRef(name="report.pdf", download_url="https://files.example/report.pdf")
+    archive = FakeArchive()
+    record = KnowledgeRecord(id="rec_1", attachment=attachment)
+
+    outcome = process_record(
+        record,
+        fake_repo,
+        FakeModel(),
+        config=worker_config,
+        clock=fake_clock,
+        file_archive=archive,
+    )
+
+    completed = outcome.record
+    assert archive.calls == [(attachment, temp_path, None)]
+    assert completed.body_text is None
+    assert completed.file_drive_url == "https://example.feishu.cn/file/box_1"
+    assert completed.content_mode is ContentMode.FILE_LINK_ONLY
+    assert not temp_path.exists()
+
+
+def test_file_without_archive_fails_without_leaking_temp_path(
+    fake_repo: FakeRepository,
+    fake_clock: FakeClock,
+    worker_config: WorkerConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    temp_path = tmp_path / "private-report.pdf"
+    temp_path.write_text("文件正文", encoding="utf-8")
+    _patch_extract(
+        monkeypatch,
+        text="文件正文",
+        content_type="pdf",
+        cleanup_paths=(temp_path,),
+    )
+    record = KnowledgeRecord(
+        id="rec_1",
+        attachment=AttachmentRef(name="report.pdf", download_url="https://files.example/report.pdf"),
+    )
+
+    outcome = process_record(
+        record,
+        fake_repo,
+        FakeModel(),
+        config=worker_config,
+        clock=fake_clock,
+    )
+
+    assert outcome.status is Status.FAILED
+    assert str(temp_path) not in (outcome.record.error or "")
+    assert outcome.record.body_text is None
+    assert outcome.record.content_mode is None
+    assert not temp_path.exists()
+
+
+@pytest.mark.parametrize(
+    ("previous_mode", "new_text", "new_content_type", "expected_body", "expected_url"),
+    [
+        (ContentMode.FULL_TEXT, "字" * 1501, "excerpt", None, None),
+        (ContentMode.FILE_LINK_ONLY, "摘录", "excerpt", "摘录", None),
+        (ContentMode.FULL_TEXT, "文件正文", "pdf", None, "https://example.feishu.cn/file/new"),
+    ],
+)
+def test_reprocessing_clears_mutually_exclusive_retention_fields(
+    previous_mode: ContentMode,
+    new_text: str,
+    new_content_type: str,
+    expected_body: str | None,
+    expected_url: str | None,
+    fake_clock: FakeClock,
+    worker_config: WorkerConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    fake_repo = FakeRepository()
+    cleanup_paths: tuple[Path, ...] = ()
+    attachment = None
+    archive = None
+    if new_content_type == "pdf":
+        temp_path = tmp_path / "new.pdf"
+        temp_path.write_text(new_text, encoding="utf-8")
+        cleanup_paths = (temp_path,)
+        attachment = AttachmentRef(name="new.pdf", download_url="https://files.example/new.pdf")
+        archive = FakeArchive("https://example.feishu.cn/file/new")
+    _patch_extract(
+        monkeypatch,
+        text=new_text,
+        content_type=new_content_type,
+        cleanup_paths=cleanup_paths,
+    )
+    record = KnowledgeRecord(
+        id="rec_1",
+        text_excerpt=None if attachment else "摘录",
+        attachment=attachment,
+        body_text="旧正文",
+        file_drive_url=(
+            "https://example.feishu.cn/file/old"
+            if previous_mode is ContentMode.FILE_LINK_ONLY
+            else None
+        ),
+        content_mode=previous_mode,
+        content_hash="old-hash",
+        analysis_schema_version="old-schema",
+    )
+
+    outcome = process_record(
+        record,
+        fake_repo,
+        FakeModel(),
+        config=worker_config,
+        clock=fake_clock,
+        file_archive=archive,
+    )
+
+    assert outcome.record.body_text == expected_body
+    assert outcome.record.file_drive_url == expected_url
+    assert outcome.record.content_mode in {
+        ContentMode.FULL_TEXT if expected_body is not None else None,
+        ContentMode.SUMMARY_ONLY if expected_body is None and expected_url is None else None,
+        ContentMode.FILE_LINK_ONLY if expected_url is not None else None,
+    }
+
+
+def test_file_link_is_preserved_and_reused_when_ai_retry_fails(
+    fake_clock: FakeClock,
+    worker_config: WorkerConfig,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    file_dir = tmp_path / "files"
+    file_dir.mkdir(parents=True)
+    first_path = file_dir / "first.pdf"
+    first_path.write_text("文件正文", encoding="utf-8")
+    archive = FakeArchive()
+    _patch_extract(monkeypatch, text="文件正文", content_type="pdf", cleanup_paths=(first_path,))
+    attachment = AttachmentRef(name="report.pdf", download_url="https://files.example/report.pdf")
+    repository = FakeRepository()
+    first = process_record(
+        KnowledgeRecord(id="rec_1", attachment=attachment),
+        repository,
+        FakeModel(error=RetryableProcessingError("temporary model failure")),
+        config=worker_config,
+        clock=fake_clock,
+        file_archive=archive,
+    )
+
+    assert first.status is Status.RETRY_WAITING
+    assert first.record.file_drive_url == archive.url
+    assert first.record.content_mode is ContentMode.FILE_LINK_ONLY
+
+    file_dir.mkdir(parents=True)
+    second_path = file_dir / "second.pdf"
+    second_path.write_text("文件正文", encoding="utf-8")
+    _patch_extract(monkeypatch, text="文件正文", content_type="pdf", cleanup_paths=(second_path,))
+    second = process_record(
+        replace(
+            first.record,
+            retry_after=fake_clock.utcnow() - timedelta(seconds=1),
+        ),
+        repository,
+        FakeModel(),
+        config=worker_config,
+        clock=fake_clock,
+        file_archive=archive,
+    )
+
+    assert second.status is Status.COMPLETED
+    assert archive.calls[0][2] is None
+    assert archive.calls[1][2] == archive.url
 
 
 def test_needs_input_clears_previous_analysis_fields(

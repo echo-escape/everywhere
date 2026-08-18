@@ -16,8 +16,9 @@ from knowledge_worker.deepseek import DeepSeekClient
 from knowledge_worker.domain import Status, is_stale_lock
 from knowledge_worker.errors import KnowledgeWorkerError
 from knowledge_worker.lark_cli import LarkCliRepository
+from knowledge_worker.lark_drive import LarkDriveArchive
 from knowledge_worker.public_site import PublicExportError, build_public_snapshot
-from knowledge_worker.ports import Clock, KnowledgeRepository, ModelClient
+from knowledge_worker.ports import Clock, FileArchive, KnowledgeRepository, ModelClient
 from knowledge_worker.processor import process_record
 from knowledge_worker.site_publisher import PublishResult, SitePublisher, SiteStateStore
 
@@ -60,6 +61,7 @@ def run_once(
     config: WorkerConfig | None = None,
     clock: Clock | None = None,
     dry_run: bool = False,
+    file_archive: FileArchive | None = None,
 ) -> RunSummary:
     """Process at most one finite batch and return only aggregate metadata."""
     worker_config = config or WorkerConfig()
@@ -96,6 +98,7 @@ def run_once(
             model_client,
             config=worker_config,
             clock=time_source,
+            file_archive=file_archive,
         )
         status = outcome.status
         if outcome.skipped_duplicate or status in {Status.PROCESSING, Status.AI_SKIPPED}:
@@ -226,6 +229,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             app_token=config.lark_app_token,
             table_id=config.lark_table_id,
         )
+        file_archive = (
+            LarkDriveArchive(
+                config.lark_drive_base_url,
+                config.lark_drive_folder_token,
+            )
+            if config.lark_drive_base_url
+            else None
+        )
         if args.publish_site:
             started = time.monotonic()
             result = publish_site(repository, publish_config, dry_run=args.dry_run)
@@ -240,6 +251,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             batch_limit=args.batch_limit,
             config=config,
             dry_run=args.dry_run,
+            file_archive=file_archive,
         )
         if not args.skip_publish:
             started = time.monotonic()

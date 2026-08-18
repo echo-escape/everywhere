@@ -11,11 +11,20 @@ from uuid import uuid4
 from .analysis import analyze_text
 from .config import WorkerConfig
 from .content import build_title, content_hash, normalize_text
-from .domain import KnowledgeRecord, Status, idempotency_key, is_due, is_stale_lock, select_input
+from .domain import (
+    AttachmentRef,
+    KnowledgeRecord,
+    Status,
+    idempotency_key,
+    is_due,
+    is_stale_lock,
+    select_input,
+)
 from .errors import NeedsInputError, PermanentProcessingError, RetryableProcessingError
 from .extractors import extract_input
-from .ports import Clock, KnowledgeRepository, ModelClient
+from .ports import Clock, FileArchive, KnowledgeRepository, ModelClient
 from .retry import retry_delay_seconds
+from .retention import ContentMode, decide_retention
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,6 +55,7 @@ def process_record(
     *,
     config: WorkerConfig | None = None,
     clock: Clock | None = None,
+    file_archive: FileArchive | None = None,
 ) -> ProcessOutcome:
     """Process one record and persist deterministic immutable state replacements."""
 
@@ -55,6 +65,7 @@ def process_record(
     stale_after = timedelta(minutes=worker_config.stale_lock_minutes)
     cleanup_paths: tuple[Path, ...] = ()
     current = record
+    file_link_ready = False
 
     try:
         selected_input = select_input(record)
@@ -81,6 +92,8 @@ def process_record(
                 lock_time=now,
                 retry_after=claimed.retry_after,
                 error=claimed.error,
+                allow_ai=record.allow_ai is not False,
+                public_visible=record.public_visible is not False,
             )
 
         extracted = extract_input(
@@ -89,6 +102,11 @@ def process_record(
         )
         cleanup_paths = extracted.cleanup_paths
         normalized_text = normalize_text(extracted.text)
+        decision = decide_retention(
+            input_kind=selected_input.kind,
+            content_type=extracted.content_type,
+            text=normalized_text,
+        )
         digest = content_hash(normalized_text)
         current_key = idempotency_key(
             record.id, digest, worker_config.analysis_schema_version
@@ -119,7 +137,42 @@ def process_record(
             content_hash=digest,
             content_type=extracted.content_type,
             extracted_char_count=len(normalized_text),
+            body_text=decision.body_text,
+            file_drive_url=(
+                current.file_drive_url
+                if decision.mode is ContentMode.FILE_LINK_ONLY
+                else None
+            ),
+            content_mode=decision.mode,
         )
+
+        if decision.requires_drive_link:
+            if file_archive is None:
+                raise PermanentProcessingError("file archive is not configured")
+            if selected_input.kind != "attachment" or not isinstance(
+                selected_input.value, AttachmentRef
+            ):
+                raise PermanentProcessingError("file archive input is invalid")
+            local_path = _local_attachment_path(cleanup_paths)
+            try:
+                drive_url = file_archive.ensure_drive_url(
+                    selected_input.value,
+                    local_path,
+                    existing_url=current.file_drive_url,
+                )
+            except (PermanentProcessingError, RetryableProcessingError):
+                raise
+            except Exception as exc:
+                raise RetryableProcessingError("file archive failed") from exc
+            if not isinstance(drive_url, str) or not drive_url.strip():
+                raise RetryableProcessingError("file archive returned an invalid URL")
+            current = replace(
+                current,
+                body_text=None,
+                file_drive_url=drive_url.strip(),
+                content_mode=ContentMode.FILE_LINK_ONLY,
+            )
+            file_link_ready = True
 
         if not current.allow_ai:
             final = replace(
@@ -158,7 +211,11 @@ def process_record(
         return ProcessOutcome(final)
     except NeedsInputError as exc:
         final = replace(
-            _cleared_analysis_record(current),
+            _cleared_analysis_record(
+                current,
+                clear_retention=True,
+                preserve_file_link=file_link_ready,
+            ),
             status=Status.NEEDS_INPUT,
             run_id=None,
             lock_time=None,
@@ -171,7 +228,11 @@ def process_record(
         attempt = current.retry_count + 1
         if attempt >= worker_config.max_retries:
             final = replace(
-                _cleared_analysis_record(current),
+                _cleared_analysis_record(
+                    current,
+                    clear_retention=True,
+                    preserve_file_link=file_link_ready,
+                ),
                 status=Status.FAILED,
                 retry_count=attempt,
                 run_id=None,
@@ -181,7 +242,11 @@ def process_record(
             )
         else:
             final = replace(
-                _cleared_analysis_record(current),
+                _cleared_analysis_record(
+                    current,
+                    clear_retention=True,
+                    preserve_file_link=file_link_ready,
+                ),
                 status=Status.RETRY_WAITING,
                 retry_count=attempt,
                 run_id=None,
@@ -193,7 +258,11 @@ def process_record(
         return ProcessOutcome(final)
     except PermanentProcessingError as exc:
         final = replace(
-            _cleared_analysis_record(current),
+            _cleared_analysis_record(
+                current,
+                clear_retention=True,
+                preserve_file_link=file_link_ready,
+            ),
             status=Status.FAILED,
             run_id=None,
             lock_time=None,
@@ -206,17 +275,38 @@ def process_record(
         _cleanup_paths(cleanup_paths)
 
 
-def _cleared_analysis_record(record: KnowledgeRecord) -> KnowledgeRecord:
-    return replace(
-        record,
-        summary_zh=None,
-        key_points_zh=(),
-        topic_tags_zh=(),
-        follow_up_items_zh=(),
-        limitations_zh=None,
-        analyzed_at=None,
-        analysis_schema_version=None,
-    )
+def _cleared_analysis_record(
+    record: KnowledgeRecord,
+    *,
+    clear_retention: bool = False,
+    preserve_file_link: bool = False,
+) -> KnowledgeRecord:
+    values: dict[str, object] = {
+        "summary_zh": None,
+        "key_points_zh": (),
+        "topic_tags_zh": (),
+        "follow_up_items_zh": (),
+        "limitations_zh": None,
+        "analyzed_at": None,
+        "analysis_schema_version": None,
+    }
+    if clear_retention:
+        values.update(
+            body_text=None,
+            file_drive_url=record.file_drive_url if preserve_file_link else None,
+            content_mode=(
+                ContentMode.FILE_LINK_ONLY if preserve_file_link else None
+            ),
+        )
+    return replace(record, **values)
+
+
+def _local_attachment_path(paths: Iterable[Path]) -> Path:
+    for path in reversed(tuple(Path(path) for path in paths)):
+        if path.is_file():
+            return path
+    raise PermanentProcessingError("attachment archive path is unavailable")
+
 
 def _title_filename(record: KnowledgeRecord) -> str:
     if record.attachment is not None and record.attachment.name is not None:
