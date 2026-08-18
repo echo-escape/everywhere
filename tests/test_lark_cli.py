@@ -128,6 +128,9 @@ def test_parse_record_maps_attachment_fields_to_attachment_ref() -> None:
         {"record_id": "rec_multi", "fields": {"附件": attachments}}
     )
     fields = _serialize_record_fields(record)
+    single_record = parse_record(
+        {"record_id": "rec_single", "fields": {"附件": attachments[0]}}
+    )
 
     assert record.attachments == tuple(
         AttachmentRef(
@@ -141,6 +144,8 @@ def test_parse_record_maps_attachment_fields_to_attachment_ref() -> None:
     )
     assert record.attachment == record.attachments[0]
     assert fields["附件"] == attachments
+    assert single_record.attachments == (record.attachments[0],)
+    assert single_record.attachment == record.attachments[0]
 
 
 def test_parse_record_handles_sparse_and_invalid_values_defensively() -> None:

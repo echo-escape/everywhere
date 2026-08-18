@@ -58,11 +58,26 @@ def test_attachment_and_link_are_selected_as_references_not_full_text():
     selected_attachment = select_input(
         KnowledgeRecord(id="rec_1", attachments=(attachment, second_attachment))
     )
+    inconsistent = KnowledgeRecord(
+        id="rec_invalid_first",
+        attachment=second_attachment,
+        attachments=(AttachmentRef(), attachment),
+    )
+    empty = KnowledgeRecord(
+        id="rec_empty_attachments",
+        attachment=AttachmentRef(),
+        attachments=(AttachmentRef(),),
+    )
     selected_link = select_input(KnowledgeRecord(id="rec_2", original_link="  https://example.com  "))
 
     assert selected_attachment == SelectedInput(kind="attachment", value=attachment)
     assert selected_link == SelectedInput(kind="link", value="https://example.com")
     assert KnowledgeRecord(id="rec_legacy", attachment=attachment).attachments == (attachment,)
+    assert inconsistent.attachment == attachment
+    assert inconsistent.attachments == (attachment,)
+    assert select_input(inconsistent) == SelectedInput(kind="attachment", value=attachment)
+    assert empty.attachment is None
+    assert empty.attachments == ()
 
 
 def test_status_values_match_prd_and_map_from_strings():

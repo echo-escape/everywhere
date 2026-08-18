@@ -83,6 +83,17 @@ FFF
 
 失败分别覆盖了 public adapter 泄漏私有字段、`KnowledgeRecord` 缺失 `attachments`，以及多附件 parse/serialize 丢失后项。GREEN 后将回归断言合并到既有 adapter/domain 测试，避免无意义增加测试计数；受影响 focused suite 为 `130 passed`。direct `FakePublicSource` 的未知字段拒绝测试继续通过。
 
+## Follow-up fix：单附件兼容与 primary 规范化（2026-08-19）
+
+本轮先补单 Mapping、invalid-first 和显式字段不一致测试并确认 RED：
+
+```text
+uv run pytest -q tests/test_lark_cli.py::test_parse_record_maps_attachment_fields_to_attachment_ref tests/test_domain.py::test_attachment_and_link_are_selected_as_references_not_full_text
+FF
+```
+
+GREEN 后，`_parse_attachments` 同时支持单个 Mapping 和 list，并过滤无效项；`KnowledgeRecord.__post_init__` 过滤无效 `AttachmentRef`，始终从规范化集合首项派生 primary，显式 primary 不再覆盖集合首项。无有效集合但显式附件有效时仍自动归一化为单元素 tuple。定向回归：`3 passed`。
+
 ## 主要变更
 
 - `src/knowledge_worker/retention.py`

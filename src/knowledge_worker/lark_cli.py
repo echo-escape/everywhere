@@ -745,10 +745,14 @@ def _parse_attachment_item(item: object) -> AttachmentRef | None:
 
 
 def _parse_attachments(value: object) -> tuple[AttachmentRef, ...]:
-    if not isinstance(value, list):
+    if isinstance(value, Mapping):
+        items = (value,)
+    elif isinstance(value, list):
+        items = value
+    else:
         return ()
     attachments: list[AttachmentRef] = []
-    for item in value:
+    for item in items:
         attachment = _parse_attachment_item(item)
         if attachment is not None:
             attachments.append(attachment)
