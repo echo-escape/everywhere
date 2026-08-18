@@ -533,6 +533,51 @@ def test_download_attachment_writes_bytes_to_destination(tmp_path: Path) -> None
     assert destination.read_bytes() == b"hello"
 
 
+def test_download_attachment_accepts_cli_metadata_after_binary_output(
+    tmp_path: Path,
+) -> None:
+    calls: list[list[str]] = []
+
+    def runner(args: list[str], env: dict[str, str], payload: dict[str, object] | None):
+        del env, payload
+        calls.append(args)
+        output = Path(args[args.index("--output") + 1])
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_bytes(b"hello")
+        return {
+            "content_type": "text/plain",
+            "saved_path": str(output),
+            "size_bytes": 5,
+        }
+
+    repo = LarkCliRepository(
+        app_id="app_id",
+        app_token="secret-app-token",
+        table_id="tbl",
+        runner=runner,
+    )
+    destination = tmp_path / "downloaded.txt"
+
+    returned = repo.download_attachment(
+        AttachmentRef(name="downloaded.txt", file_token="opaque-token"),
+        destination,
+    )
+
+    assert returned == destination
+    assert destination.read_bytes() == b"hello"
+    assert calls[0] == [
+        "api",
+        "GET",
+        "/open-apis/drive/v1/medias/opaque-token/download",
+        "--as",
+        "user",
+        "--output",
+        str(destination),
+        "--format",
+        "json",
+    ]
+
+
 @pytest.mark.parametrize(
     ("stderr", "error_type"),
     [

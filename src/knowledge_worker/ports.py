@@ -49,6 +49,14 @@ class ModelClient(Protocol):
 
 
 @runtime_checkable
+class AttachmentDownloader(Protocol):
+    """Download an attachment reference into a caller-provided local path."""
+
+    def download_attachment(self, ref: AttachmentRef, destination: Path) -> Path:
+        """Write the attachment to ``destination`` and return that path."""
+
+
+@runtime_checkable
 class Clock(Protocol):
     """Time source boundary for deterministic worker logic."""
 

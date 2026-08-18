@@ -22,7 +22,13 @@ from .domain import (
 )
 from .errors import NeedsInputError, PermanentProcessingError, RetryableProcessingError
 from .extractors import extract_input
-from .ports import Clock, FileArchive, KnowledgeRepository, ModelClient
+from .ports import (
+    AttachmentDownloader,
+    Clock,
+    FileArchive,
+    KnowledgeRepository,
+    ModelClient,
+)
 from .retry import retry_delay_seconds
 from .retention import ContentMode, decide_retention
 
@@ -56,6 +62,7 @@ def process_record(
     config: WorkerConfig | None = None,
     clock: Clock | None = None,
     file_archive: FileArchive | None = None,
+    attachment_downloader: AttachmentDownloader | None = None,
 ) -> ProcessOutcome:
     """Process one record and persist deterministic immutable state replacements."""
 
@@ -96,10 +103,15 @@ def process_record(
                 public_visible=claimed.public_visible is not False,
             )
 
-        extracted = extract_input(
-            selected_input,
-            temp_dir=Path(worker_config.temp_dir) / record.id,
-        )
+        temp_dir = Path(worker_config.temp_dir) / record.id
+        if attachment_downloader is None:
+            extracted = extract_input(selected_input, temp_dir=temp_dir)
+        else:
+            extracted = extract_input(
+                selected_input,
+                temp_dir=temp_dir,
+                attachment_downloader=attachment_downloader,
+            )
         cleanup_paths = extracted.cleanup_paths
         normalized_text = normalize_text(extracted.text)
         decision = decide_retention(

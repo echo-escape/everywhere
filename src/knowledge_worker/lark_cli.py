@@ -322,11 +322,25 @@ class LarkCliRepository:
 
     def download_attachment(self, ref: AttachmentRef, destination: Path) -> Path:
         request_path = _attachment_request_path(ref)
-        response = self._invoke("GET", request_path)
-        content = _extract_attachment_content(response)
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_bytes(content)
-        return destination
+        args = [
+            "api",
+            "GET",
+            request_path,
+            "--as",
+            "user",
+            "--output",
+            str(destination),
+            "--format",
+            "json",
+        ]
+        try:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            response = self._runner(args, {"LARK_APP_TOKEN": self._app_token}, None)
+            return _materialize_attachment_download(response, destination)
+        except (PermanentProcessingError, RetryableProcessingError):
+            raise
+        except Exception as exc:
+            raise self._classify_cli_failure(exc) from None
 
     def _invoke(
         self,
@@ -535,6 +549,60 @@ def _extract_attachment_content(response: object) -> bytes:
                 "lark-cli attachment download returned invalid content"
             ) from exc
     raise RetryableProcessingError("lark-cli attachment download returned no content")
+
+
+def _materialize_attachment_download(response: object, destination: Path) -> Path:
+    metadata = _attachment_download_metadata(response)
+    if metadata is not None:
+        content_type = metadata.get("content_type")
+        saved_path = metadata.get("saved_path")
+        size_bytes = metadata.get("size_bytes")
+        if (
+            not isinstance(content_type, str)
+            or not content_type.strip()
+            or not isinstance(saved_path, str)
+            or not saved_path.strip()
+            or isinstance(size_bytes, bool)
+            or not isinstance(size_bytes, int)
+            or size_bytes < 0
+        ):
+            raise RetryableProcessingError(
+                "lark-cli attachment download returned invalid metadata"
+            )
+        try:
+            destination_matches = Path(saved_path).resolve() == destination.resolve()
+            actual_size = destination.stat().st_size
+        except OSError as exc:
+            raise RetryableProcessingError(
+                "lark-cli attachment download did not create a local file"
+            ) from exc
+        if not destination_matches or actual_size != size_bytes:
+            raise RetryableProcessingError(
+                "lark-cli attachment download did not create the requested file"
+            )
+        return destination
+
+    content = _extract_attachment_content(response)
+    try:
+        destination.write_bytes(content)
+    except OSError as exc:
+        raise RetryableProcessingError(
+            "lark-cli attachment download could not save the local file"
+        ) from exc
+    return destination
+
+
+def _attachment_download_metadata(response: object) -> Mapping[str, object] | None:
+    if not isinstance(response, Mapping):
+        return None
+    if all(key in response for key in ("content_type", "saved_path", "size_bytes")):
+        return response
+    data = response.get("data")
+    if isinstance(data, Mapping) and all(
+        key in data for key in ("content_type", "saved_path", "size_bytes")
+    ):
+        return data
+    return None
 
 
 def _attachment_request_path(ref: AttachmentRef) -> str:

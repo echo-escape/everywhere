@@ -17,6 +17,7 @@ from knowledge_worker.errors import (
     PermanentProcessingError,
     RetryableProcessingError,
 )
+from knowledge_worker.ports import AttachmentDownloader
 
 
 _TEXT_SUFFIXES = {".txt", ".md", ".rst", ".log", ".csv", ".tsv"}
@@ -120,7 +121,12 @@ class _VisibleHtmlParser(HTMLParser):
         self._current_fragments.clear()
 
 
-def extract_input(selected_input: SelectedInput, *, temp_dir: str | Path) -> ExtractedContent:
+def extract_input(
+    selected_input: SelectedInput,
+    *,
+    temp_dir: str | Path,
+    attachment_downloader: AttachmentDownloader | None = None,
+) -> ExtractedContent:
     """Extract normalized text and lightweight metadata from one selected input."""
     working_dir = Path(temp_dir)
 
@@ -142,7 +148,11 @@ def extract_input(selected_input: SelectedInput, *, temp_dir: str | Path) -> Ext
     if selected_input.kind == "attachment":
         if not isinstance(selected_input.value, AttachmentRef):
             raise NeedsInputError("attachment input is invalid")
-        return _extract_attachment(selected_input.value, working_dir)
+        return _extract_attachment(
+            selected_input.value,
+            working_dir,
+            attachment_downloader=attachment_downloader,
+        )
 
     raise NeedsInputError("selected input kind is unsupported")
 
@@ -167,9 +177,14 @@ def _extract_link(link: str) -> ExtractedContent:
     raise NeedsInputError(f"unsupported link content type: {content_type}")
 
 
-def _extract_attachment(attachment: AttachmentRef, working_dir: Path) -> ExtractedContent:
+def _extract_attachment(
+    attachment: AttachmentRef,
+    working_dir: Path,
+    *,
+    attachment_downloader: AttachmentDownloader | None = None,
+) -> ExtractedContent:
     download_url = (attachment.download_url or "").strip()
-    if not download_url:
+    if not download_url and attachment_downloader is None:
         raise NeedsInputError("attachment is missing a download URL")
 
     filename = _attachment_filename(attachment, download_url)
@@ -178,7 +193,15 @@ def _extract_attachment(attachment: AttachmentRef, working_dir: Path) -> Extract
     if suffix not in supported_suffixes:
         raise NeedsInputError(f"unsupported attachment type: {suffix or 'unknown'}")
 
-    local_path = _download_attachment(download_url, working_dir, filename)
+    if download_url:
+        local_path = _download_attachment(download_url, working_dir, filename)
+    else:
+        local_path = _download_with_adapter(
+            attachment,
+            working_dir,
+            filename,
+            attachment_downloader,
+        )
     try:
         if suffix in _TEXT_SUFFIXES:
             text = _read_utf8_text_attachment(local_path)
@@ -218,6 +241,32 @@ def _download_attachment(download_url: str, working_dir: Path, filename: str) ->
         _remove_dir_if_empty(working_dir)
         raise RetryableProcessingError("failed to download attachment") from exc
     return destination
+
+
+def _download_with_adapter(
+    attachment: AttachmentRef,
+    working_dir: Path,
+    filename: str,
+    attachment_downloader: AttachmentDownloader | None,
+) -> Path:
+    if attachment_downloader is None:
+        raise NeedsInputError("attachment is missing a download URL")
+    destination = _unique_path(working_dir / filename)
+    try:
+        working_dir.mkdir(parents=True, exist_ok=True)
+        downloaded = attachment_downloader.download_attachment(attachment, destination)
+        local_path = Path(downloaded)
+        if local_path != destination or not local_path.is_file():
+            raise RetryableProcessingError("attachment download did not create a local file")
+        return local_path
+    except (NeedsInputError, RetryableProcessingError, PermanentProcessingError):
+        destination.unlink(missing_ok=True)
+        _remove_dir_if_empty(working_dir)
+        raise
+    except Exception as exc:
+        destination.unlink(missing_ok=True)
+        _remove_dir_if_empty(working_dir)
+        raise RetryableProcessingError("failed to download attachment") from exc
 
 
 def _extract_html_bytes(payload: bytes) -> ExtractedContent:

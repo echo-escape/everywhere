@@ -18,7 +18,13 @@ from knowledge_worker.errors import KnowledgeWorkerError
 from knowledge_worker.lark_cli import LarkCliRepository
 from knowledge_worker.lark_drive import LarkDriveArchive
 from knowledge_worker.public_site import PublicExportError, build_public_snapshot
-from knowledge_worker.ports import Clock, FileArchive, KnowledgeRepository, ModelClient
+from knowledge_worker.ports import (
+    AttachmentDownloader,
+    Clock,
+    FileArchive,
+    KnowledgeRepository,
+    ModelClient,
+)
 from knowledge_worker.processor import process_record
 from knowledge_worker.site_publisher import PublishResult, SitePublisher, SiteStateStore
 
@@ -62,6 +68,7 @@ def run_once(
     clock: Clock | None = None,
     dry_run: bool = False,
     file_archive: FileArchive | None = None,
+    attachment_downloader: AttachmentDownloader | None = None,
 ) -> RunSummary:
     """Process at most one finite batch and return only aggregate metadata."""
     worker_config = config or WorkerConfig()
@@ -99,6 +106,7 @@ def run_once(
             config=worker_config,
             clock=time_source,
             file_archive=file_archive,
+            attachment_downloader=attachment_downloader,
         )
         status = outcome.status
         if outcome.skipped_duplicate or status in {Status.PROCESSING, Status.AI_SKIPPED}:
@@ -252,6 +260,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             config=config,
             dry_run=args.dry_run,
             file_archive=file_archive,
+            attachment_downloader=repository,
         )
         if not args.skip_publish:
             started = time.monotonic()

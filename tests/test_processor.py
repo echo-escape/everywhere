@@ -96,6 +96,20 @@ class FakeArchive:
         return existing_url or self.url
 
 
+class FakeAttachmentDownloader:
+    def __init__(self, *, error: Exception | None = None) -> None:
+        self.error = error
+        self.calls: list[tuple[AttachmentRef, Path]] = []
+
+    def download_attachment(self, attachment: AttachmentRef, destination: Path) -> Path:
+        self.calls.append((attachment, destination))
+        if self.error is not None:
+            raise self.error
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_text("token-only body", encoding="utf-8")
+        return destination
+
+
 @pytest.fixture
 def fake_now() -> datetime:
     return datetime(2026, 8, 17, 12, 0, tzinfo=timezone.utc)
@@ -737,6 +751,60 @@ def test_file_retention_archives_temp_path_and_clears_body(
     assert completed.file_drive_url == "https://example.feishu.cn/file/box_1"
     assert completed.content_mode is ContentMode.FILE_LINK_ONLY
     assert not temp_path.exists()
+
+
+def test_token_only_attachment_uses_injected_downloader_and_is_archived(
+    fake_repo: FakeRepository,
+    fake_clock: FakeClock,
+    worker_config: WorkerConfig,
+):
+    attachment = AttachmentRef(name="notes.txt", file_token="opaque-token")
+    downloader = FakeAttachmentDownloader()
+    archive = FakeArchive()
+
+    outcome = process_record(
+        KnowledgeRecord(id="rec_1", attachment=attachment),
+        fake_repo,
+        FakeModel(),
+        config=worker_config,
+        clock=fake_clock,
+        attachment_downloader=downloader,
+        file_archive=archive,
+    )
+
+    assert outcome.status is Status.COMPLETED
+    assert downloader.calls[0][0] == attachment
+    assert downloader.calls[0][1] == archive.calls[0][1]
+    assert archive.calls[0][1].parent == Path(worker_config.temp_dir) / "rec_1"
+    assert outcome.record.summary_zh == "总结"
+    assert outcome.record.body_text is None
+    assert outcome.record.content_mode is ContentMode.FILE_LINK_ONLY
+    assert outcome.record.file_drive_url == archive.url
+    assert not downloader.calls[0][1].exists()
+
+
+def test_attachment_download_failure_is_bounded_and_saved_as_retry(
+    fake_repo: FakeRepository,
+    fake_clock: FakeClock,
+    worker_config: WorkerConfig,
+):
+    downloader = FakeAttachmentDownloader(error=RuntimeError("private download detail"))
+
+    outcome = process_record(
+        KnowledgeRecord(
+            id="rec_1",
+            attachment=AttachmentRef(name="notes.txt", file_token="opaque-token"),
+        ),
+        fake_repo,
+        FakeModel(),
+        config=worker_config,
+        clock=fake_clock,
+        attachment_downloader=downloader,
+    )
+
+    assert outcome.status is Status.RETRY_WAITING
+    assert outcome.record.error == "failed to download attachment"
+    assert fake_repo.saved_records[-1] == outcome.record
 
 
 def test_file_without_archive_fails_without_leaking_temp_path(
