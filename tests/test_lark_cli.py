@@ -578,6 +578,38 @@ def test_download_attachment_accepts_cli_metadata_after_binary_output(
     ]
 
 
+def test_download_attachment_metadata_mismatch_cleans_requested_output(
+    tmp_path: Path,
+) -> None:
+    destination = tmp_path / "downloaded.txt"
+    wrong_path = tmp_path / "other.txt"
+
+    def runner(args: list[str], env: dict[str, str], payload: dict[str, object] | None):
+        del env, payload
+        output = Path(args[args.index("--output") + 1])
+        output.write_bytes(b"hello")
+        return {
+            "content_type": "text/plain",
+            "saved_path": str(wrong_path),
+            "size_bytes": 5,
+        }
+
+    repo = LarkCliRepository(
+        app_id="app_id",
+        app_token="secret-app-token",
+        table_id="tbl",
+        runner=runner,
+    )
+
+    with pytest.raises(RetryableProcessingError, match="requested file"):
+        repo.download_attachment(
+            AttachmentRef(name="downloaded.txt", file_token="opaque-token"),
+            destination,
+        )
+
+    assert not destination.exists()
+
+
 @pytest.mark.parametrize(
     ("stderr", "error_type"),
     [

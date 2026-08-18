@@ -338,8 +338,10 @@ class LarkCliRepository:
             response = self._runner(args, {"LARK_APP_TOKEN": self._app_token}, None)
             return _materialize_attachment_download(response, destination)
         except (PermanentProcessingError, RetryableProcessingError):
+            destination.unlink(missing_ok=True)
             raise
         except Exception as exc:
+            destination.unlink(missing_ok=True)
             raise self._classify_cli_failure(exc) from None
 
     def _invoke(

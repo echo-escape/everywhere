@@ -53,6 +53,12 @@ class FakeRepository:
         self.saved_records.append(record)
 
 
+class FailingSaveRepository(FakeRepository):
+    def save_record(self, record: KnowledgeRecord) -> None:
+        self.saved_records.append(record)
+        raise RuntimeError("record=private token=private body=private")
+
+
 class FakeModel:
     def __init__(
         self,
@@ -108,6 +114,29 @@ class FakeAttachmentDownloader:
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text("token-only body", encoding="utf-8")
         return destination
+
+
+class SymlinkDestinationDownloader:
+    def __init__(self, source: Path) -> None:
+        self.source = source
+        self.calls: list[Path] = []
+
+    def download_attachment(self, attachment: AttachmentRef, destination: Path) -> Path:
+        del attachment
+        self.calls.append(destination)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.symlink_to(self.source)
+        return destination
+
+
+class OutsidePathDownloader:
+    def __init__(self, outside_path: Path) -> None:
+        self.outside_path = outside_path
+
+    def download_attachment(self, attachment: AttachmentRef, destination: Path) -> Path:
+        del attachment, destination
+        self.outside_path.write_text("private source", encoding="utf-8")
+        return self.outside_path
 
 
 @pytest.fixture
@@ -805,6 +834,138 @@ def test_attachment_download_failure_is_bounded_and_saved_as_retry(
     assert outcome.status is Status.RETRY_WAITING
     assert outcome.record.error == "failed to download attachment"
     assert fake_repo.saved_records[-1] == outcome.record
+
+
+def test_attachment_download_and_error_writeback_failure_is_bounded_and_redacted(
+    fake_clock: FakeClock,
+    worker_config: WorkerConfig,
+):
+    repository = FailingSaveRepository()
+    downloader = FakeAttachmentDownloader(error=RuntimeError("private download detail"))
+
+    outcome = process_record(
+        KnowledgeRecord(
+            id="rec_1",
+            attachment=AttachmentRef(name="notes.txt", file_token="opaque-token"),
+        ),
+        repository,
+        FakeModel(),
+        config=worker_config,
+        clock=fake_clock,
+        attachment_downloader=downloader,
+    )
+
+    assert outcome.status is Status.RETRY_WAITING
+    assert outcome.record.error == "failed to download attachment"
+    assert "private" not in (outcome.record.error or "")
+    assert repository.saved_records[-1] == outcome.record
+
+
+def test_record_id_traversal_is_rejected_before_attachment_download(
+    fake_clock: FakeClock,
+    worker_config: WorkerConfig,
+):
+    downloader = FakeAttachmentDownloader()
+
+    outcome = process_record(
+        KnowledgeRecord(
+            id="../escape",
+            attachment=AttachmentRef(name="notes.txt", file_token="opaque-token"),
+        ),
+        FakeRepository(),
+        FakeModel(),
+        config=worker_config,
+        clock=fake_clock,
+        attachment_downloader=downloader,
+    )
+
+    assert outcome.status is Status.FAILED
+    assert outcome.record.error == "record temporary directory is invalid"
+    assert downloader.calls == []
+
+
+def test_record_temp_symlink_escape_is_rejected_before_attachment_download(
+    fake_clock: FakeClock,
+    worker_config: WorkerConfig,
+    tmp_path: Path,
+):
+    temp_root = Path(worker_config.temp_dir)
+    temp_root.mkdir(parents=True)
+    outside_dir = tmp_path / "outside"
+    outside_dir.mkdir()
+    (temp_root / "rec_1").symlink_to(outside_dir, target_is_directory=True)
+    downloader = FakeAttachmentDownloader()
+
+    outcome = process_record(
+        KnowledgeRecord(
+            id="rec_1",
+            attachment=AttachmentRef(name="notes.txt", file_token="opaque-token"),
+        ),
+        FakeRepository(),
+        FakeModel(),
+        config=worker_config,
+        clock=fake_clock,
+        attachment_downloader=downloader,
+    )
+
+    assert outcome.status is Status.FAILED
+    assert outcome.record.error == "record temporary directory is invalid"
+    assert downloader.calls == []
+    assert not (outside_dir / "notes.txt").exists()
+
+
+def test_symlinked_download_destination_is_rejected_without_reading_outside_file(
+    fake_clock: FakeClock,
+    worker_config: WorkerConfig,
+    tmp_path: Path,
+):
+    outside_file = tmp_path / "outside.txt"
+    outside_file.write_text("private source", encoding="utf-8")
+    downloader = SymlinkDestinationDownloader(outside_file)
+    model = FakeModel()
+
+    outcome = process_record(
+        KnowledgeRecord(
+            id="rec_1",
+            attachment=AttachmentRef(name="notes.txt", file_token="opaque-token"),
+        ),
+        FakeRepository(),
+        model,
+        config=worker_config,
+        clock=fake_clock,
+        attachment_downloader=downloader,
+        file_archive=FakeArchive(),
+    )
+
+    assert outcome.status is Status.RETRY_WAITING
+    assert outcome.record.error == "attachment download did not stay inside worker temp directory"
+    assert model.calls == 0
+    assert outside_file.read_text(encoding="utf-8") == "private source"
+
+
+def test_downloader_returning_outside_path_is_rejected_with_bounded_error(
+    fake_clock: FakeClock,
+    worker_config: WorkerConfig,
+    tmp_path: Path,
+):
+    outside_path = tmp_path / "outside.txt"
+    downloader = OutsidePathDownloader(outside_path)
+
+    outcome = process_record(
+        KnowledgeRecord(
+            id="rec_1",
+            attachment=AttachmentRef(name="notes.txt", file_token="opaque-token"),
+        ),
+        FakeRepository(),
+        FakeModel(),
+        config=worker_config,
+        clock=fake_clock,
+        attachment_downloader=downloader,
+    )
+
+    assert outcome.status is Status.RETRY_WAITING
+    assert outcome.record.error == "attachment download did not stay inside worker temp directory"
+    assert str(outside_path) not in (outcome.record.error or "")
 
 
 def test_file_without_archive_fails_without_leaking_temp_path(

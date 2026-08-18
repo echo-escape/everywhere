@@ -103,7 +103,7 @@ def process_record(
                 public_visible=claimed.public_visible is not False,
             )
 
-        temp_dir = Path(worker_config.temp_dir) / record.id
+        temp_dir = _record_temp_dir(worker_config.temp_dir, record.id)
         if attachment_downloader is None:
             extracted = extract_input(selected_input, temp_dir=temp_dir)
         else:
@@ -219,7 +219,7 @@ def process_record(
             follow_up_items_zh=analysis.follow_up_items_zh,
             limitations_zh=analysis.limitations_zh,
         )
-        repository.save_record(final)
+        _save_error_record(repository, final)
         return ProcessOutcome(final)
     except NeedsInputError as exc:
         final = replace(
@@ -234,7 +234,7 @@ def process_record(
             retry_after=None,
             error=str(exc),
         )
-        repository.save_record(final)
+        _save_error_record(repository, final)
         return ProcessOutcome(final)
     except RetryableProcessingError as exc:
         attempt = current.retry_count + 1
@@ -266,7 +266,7 @@ def process_record(
                 retry_after=now + timedelta(seconds=retry_delay_seconds(attempt)),
                 error=str(exc),
             )
-        repository.save_record(final)
+        _save_error_record(repository, final)
         return ProcessOutcome(final)
     except PermanentProcessingError as exc:
         final = replace(
@@ -326,6 +326,17 @@ def _title_filename(record: KnowledgeRecord) -> str:
     return ""
 
 
+def _record_temp_dir(temp_root: str | Path, record_id: str) -> Path:
+    """Build a record temp directory without allowing path or symlink escape."""
+    root = Path(temp_root)
+    candidate = root / record_id
+    try:
+        candidate.resolve().relative_to(root.resolve())
+    except (OSError, ValueError):
+        raise PermanentProcessingError("record temporary directory is invalid") from None
+    return candidate
+
+
 def _cleanup_paths(paths: Iterable[Path]) -> None:
     for path in sorted({Path(path) for path in paths}, key=lambda item: len(item.parts), reverse=True):
         try:
@@ -345,3 +356,11 @@ def _cleanup_paths(paths: Iterable[Path]) -> None:
             if parent.parent == parent:
                 break
             parent = parent.parent
+
+
+def _save_error_record(repository: KnowledgeRepository, record: KnowledgeRecord) -> None:
+    """Best-effort error write-back without exposing adapter failure details."""
+    try:
+        repository.save_record(record)
+    except Exception:
+        return

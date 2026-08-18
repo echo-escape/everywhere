@@ -256,8 +256,15 @@ def _download_with_adapter(
         working_dir.mkdir(parents=True, exist_ok=True)
         downloaded = attachment_downloader.download_attachment(attachment, destination)
         local_path = Path(downloaded)
-        if local_path != destination or not local_path.is_file():
-            raise RetryableProcessingError("attachment download did not create a local file")
+        if (
+            local_path != destination
+            or not _is_within(destination, working_dir)
+            or not _is_within(local_path, working_dir)
+            or not local_path.is_file()
+        ):
+            raise RetryableProcessingError(
+                "attachment download did not stay inside worker temp directory"
+            )
         return local_path
     except (NeedsInputError, RetryableProcessingError, PermanentProcessingError):
         destination.unlink(missing_ok=True)
@@ -437,6 +444,14 @@ def _remove_dir_if_empty(path: Path) -> None:
         path.rmdir()
     except OSError:
         pass
+
+
+def _is_within(path: Path, root: Path) -> bool:
+    try:
+        Path(path).resolve().relative_to(Path(root).resolve())
+    except (OSError, ValueError):
+        return False
+    return True
 
 
 def _read_utf8_text_attachment(path: Path) -> str:
