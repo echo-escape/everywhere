@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 from datetime import datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
-from .domain import AnalysisResult, KnowledgeRecord
+from .domain import AnalysisResult, AttachmentRef, KnowledgeRecord
 
 if TYPE_CHECKING:
     from .public_site import PublicSourceRecord
@@ -53,3 +54,17 @@ class Clock(Protocol):
 
     def utcnow(self) -> datetime:
         """Return the current UTC time."""
+
+
+@runtime_checkable
+class FileArchive(Protocol):
+    """Archive a local attachment and return its stable Drive URL."""
+
+    def ensure_drive_url(
+        self,
+        attachment: AttachmentRef,
+        local_path: Path,
+        *,
+        existing_url: str | None = None,
+    ) -> str:
+        """Reuse an existing reference or archive the local attachment."""

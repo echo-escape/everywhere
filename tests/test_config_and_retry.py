@@ -11,6 +11,8 @@ from knowledge_worker.retry import retry_delay_seconds
 CONFIG_ENV_VARS = (
     "LARK_APP_TOKEN",
     "LARK_TABLE_ID",
+    "LARK_DRIVE_BASE_URL",
+    "LARK_DRIVE_FOLDER_TOKEN",
     "DEEPSEEK_API_KEY",
     "DEEPSEEK_MODEL",
     "DEEPSEEK_BASE_URL",
@@ -60,6 +62,59 @@ def test_config_does_not_require_external_credentials_by_default(
     assert config.lark_app_token == ""
     assert config.lark_table_id == ""
     assert config.deepseek_api_key == ""
+    assert config.lark_drive_base_url == ""
+    assert config.lark_drive_folder_token == ""
+
+
+def test_drive_base_url_must_be_https_feishu_tenant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clear_config_env(monkeypatch)
+    monkeypatch.setenv("LARK_DRIVE_BASE_URL", "https://example.com")
+
+    with pytest.raises(ConfigurationError, match="LARK_DRIVE_BASE_URL"):
+        WorkerConfig.from_env()
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "http://tenant.feishu.cn",
+        "https://tenant.feishu.cn?token=secret",
+        "https://tenant.feishu.cn/#fragment",
+        "https://tenant.example.invalid",
+    ],
+)
+def test_drive_base_url_rejects_non_https_or_non_tenant_urls(
+    monkeypatch: pytest.MonkeyPatch, base_url: str
+) -> None:
+    clear_config_env(monkeypatch)
+    monkeypatch.setenv("LARK_DRIVE_BASE_URL", base_url)
+
+    with pytest.raises(ConfigurationError, match="LARK_DRIVE_BASE_URL"):
+        WorkerConfig.from_env()
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "https://feishu.cn",
+        "https://tenant.feishu.cn",
+        "https://tenant.larksuite.com",
+        "https://tenant.doubao.com",
+    ],
+)
+def test_drive_base_url_accepts_supported_tenants(
+    monkeypatch: pytest.MonkeyPatch, base_url: str
+) -> None:
+    clear_config_env(monkeypatch)
+    monkeypatch.setenv("LARK_DRIVE_BASE_URL", base_url)
+    monkeypatch.setenv("LARK_DRIVE_FOLDER_TOKEN", "fld_folder")
+
+    config = WorkerConfig.from_env()
+
+    assert config.lark_drive_base_url == base_url
+    assert config.lark_drive_folder_token == "fld_folder"
 
 
 def test_site_publishing_defaults_to_disabled_without_credentials(
@@ -247,6 +302,8 @@ def test_direct_config_construction_rejects_invalid_numeric_types(
         "deepseek_api_key",
         "deepseek_model",
         "deepseek_base_url",
+        "lark_drive_base_url",
+        "lark_drive_folder_token",
         "analysis_schema_version",
         "temp_dir",
         "site_public_url",

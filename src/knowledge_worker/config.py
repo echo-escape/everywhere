@@ -18,6 +18,8 @@ _STRING_FIELDS = (
     "lark_app_id",
     "lark_app_token",
     "lark_table_id",
+    "lark_drive_base_url",
+    "lark_drive_folder_token",
     "deepseek_api_key",
     "deepseek_model",
     "deepseek_base_url",
@@ -83,6 +85,39 @@ def _default_site_state_dir() -> str:
     return str(Path.home() / ".local" / "state" / "knowledge-worker" / "site")
 
 
+def _is_supported_tenant_host(host: str | None) -> bool:
+    if not host:
+        return False
+    normalized = host.casefold().rstrip(".")
+    return any(
+        normalized == domain or normalized.endswith(f".{domain}")
+        for domain in ("feishu.cn", "larksuite.com", "doubao.com")
+    )
+
+
+def _validate_lark_drive_base_url(value: str) -> None:
+    try:
+        parsed = urlsplit(value)
+        hostname = parsed.hostname
+        parsed.port
+    except ValueError:
+        raise ConfigurationError(
+            "LARK_DRIVE_BASE_URL must be an https Feishu tenant URL without query or fragment"
+        ) from None
+    if (
+        parsed.scheme != "https"
+        or not parsed.netloc
+        or parsed.query
+        or parsed.fragment
+        or parsed.username is not None
+        or parsed.password is not None
+        or not _is_supported_tenant_host(hostname)
+    ):
+        raise ConfigurationError(
+            "LARK_DRIVE_BASE_URL must be an https Feishu tenant URL without query or fragment"
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class WorkerConfig:
     """Validated settings used by the worker and future CLI entry points."""
@@ -90,6 +125,8 @@ class WorkerConfig:
     lark_app_id: str = ""
     lark_app_token: str = ""
     lark_table_id: str = ""
+    lark_drive_base_url: str = ""
+    lark_drive_folder_token: str = ""
     deepseek_api_key: str = ""
     deepseek_model: str = "deepseek-chat"
     deepseek_base_url: str = "https://api.deepseek.com"
@@ -111,6 +148,9 @@ class WorkerConfig:
         for field_name in _STRING_FIELDS:
             if not isinstance(getattr(self, field_name), str):
                 raise ConfigurationError(f"{field_name} must be a string")
+
+        if self.lark_drive_base_url:
+            _validate_lark_drive_base_url(self.lark_drive_base_url)
 
         if not isinstance(self.site_publish_enabled, bool):
             raise ConfigurationError("site_publish_enabled must be a boolean")
@@ -138,6 +178,8 @@ class WorkerConfig:
             lark_app_id=os.environ.get("LARK_APP_ID", "").strip(),
             lark_app_token=os.environ.get("LARK_APP_TOKEN", "").strip(),
             lark_table_id=os.environ.get("LARK_TABLE_ID", "").strip(),
+            lark_drive_base_url=_read_optional_text("LARK_DRIVE_BASE_URL"),
+            lark_drive_folder_token=_read_optional_text("LARK_DRIVE_FOLDER_TOKEN"),
             deepseek_api_key=os.environ.get("DEEPSEEK_API_KEY", "").strip(),
             deepseek_model=_read_text("DEEPSEEK_MODEL", "deepseek-chat"),
             deepseek_base_url=_read_text(
