@@ -98,8 +98,10 @@ function validDriveUrl(value: unknown, name: string) {
   }
   try {
     const authority = value.match(/^[a-z][a-z\d+.-]*:\/\/([^/?#]*)/i)?.[1] ?? '';
-    const hostPort = authority.slice(authority.lastIndexOf('@') + 1);
-    if (hostPort.includes(':')) {
+    if (authority.includes('@')) {
+      throw new Error('userinfo');
+    }
+    if (authority.includes(':')) {
       throw new Error('explicit port');
     }
     const url = new URL(value);
@@ -134,7 +136,12 @@ function validContent(
   }
 
   if (mode === 'full_text') {
-    if (typeof body !== 'string' || body.trim() === '' || body.length > FULL_TEXT_LIMIT || fileUrl !== null) {
+    if (
+      typeof body !== 'string' ||
+      body.trim() === '' ||
+      Array.from(body).length > FULL_TEXT_LIMIT ||
+      fileUrl !== null
+    ) {
       throw new Error(`Invalid public snapshot: items[${index}] has invalid full_text fields`);
     }
     return { content_mode: mode, body_text: body, file_drive_url: null };

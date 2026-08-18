@@ -56,6 +56,41 @@ assert.doesNotMatch(read('index.html'), new RegExp(privateSentinel));
 assert.doesNotMatch(read('404.html'), /KNOWLEDGE_SITE_DATA_FILE/);
 assert.equal(existsSync(join(dist, 'tests', 'fixtures', 'snapshot.json')), false);
 
+const emojiSnapshot = JSON.parse(readFileSync(fixture, 'utf8'));
+emojiSnapshot.items[1].body_text = '😀'.repeat(1500);
+emojiSnapshot.items[1].content_mode = 'full_text';
+const emojiFixtureRoot = mkdtempSync(join(tmpdir(), 'everywhere-emoji-limit-'));
+const emojiFixture = join(emojiFixtureRoot, 'snapshot.json');
+writeFileSync(emojiFixture, JSON.stringify(emojiSnapshot));
+execFileSync(join(webRoot, 'node_modules', '.bin', 'astro'), ['build'], {
+  cwd: webRoot,
+  env: { ...buildEnv, KNOWLEDGE_SITE_DATA_FILE: emojiFixture },
+  stdio: 'ignore',
+});
+
+const overLimitEmojiSnapshot = JSON.parse(readFileSync(fixture, 'utf8'));
+overLimitEmojiSnapshot.items[1].body_text = `${'😀'.repeat(1500)}🧨`;
+overLimitEmojiSnapshot.items[1].content_mode = 'full_text';
+const overLimitEmojiFixtureRoot = mkdtempSync(join(tmpdir(), 'everywhere-emoji-over-limit-'));
+const overLimitEmojiFixture = join(overLimitEmojiFixtureRoot, 'snapshot.json');
+writeFileSync(overLimitEmojiFixture, JSON.stringify(overLimitEmojiSnapshot));
+assert.throws(
+  () => execFileSync(join(webRoot, 'node_modules', '.bin', 'astro'), ['build'], {
+    cwd: webRoot,
+    env: { ...buildEnv, KNOWLEDGE_SITE_DATA_FILE: overLimitEmojiFixture },
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }),
+  (error) => {
+    assert.notEqual(error.status, 0);
+    const output = `${error.stdout ?? ''}${error.stderr ?? ''}`;
+    assert.doesNotMatch(output, /🧨/);
+    return true;
+  },
+);
+rmSync(emojiFixtureRoot, { recursive: true, force: true });
+rmSync(overLimitEmojiFixtureRoot, { recursive: true, force: true });
+
 const invalidSnapshot = JSON.parse(readFileSync(fixture, 'utf8'));
 invalidSnapshot.items[1].body_text = 'INVALID_BODY_SENTINEL';
 const invalidFixtureRoot = mkdtempSync(join(tmpdir(), 'everywhere-invalid-snapshot-'));
@@ -95,6 +130,30 @@ assert.throws(
   (error) => error.status !== 0,
 );
 rmSync(unsafeUrlFixtureRoot, { recursive: true, force: true });
+
+const emptyUserinfoUrl = 'https://@example.feishu.cn/file/empty-userinfo';
+const emptyUserinfoSnapshot = JSON.parse(readFileSync(fixture, 'utf8'));
+emptyUserinfoSnapshot.items[1].body_text = null;
+emptyUserinfoSnapshot.items[1].content_mode = 'file_link_only';
+emptyUserinfoSnapshot.items[1].file_drive_url = emptyUserinfoUrl;
+const emptyUserinfoFixtureRoot = mkdtempSync(join(tmpdir(), 'everywhere-empty-userinfo-'));
+const emptyUserinfoFixture = join(emptyUserinfoFixtureRoot, 'snapshot.json');
+writeFileSync(emptyUserinfoFixture, JSON.stringify(emptyUserinfoSnapshot));
+assert.throws(
+  () => execFileSync(join(webRoot, 'node_modules', '.bin', 'astro'), ['build'], {
+    cwd: webRoot,
+    env: { ...buildEnv, KNOWLEDGE_SITE_DATA_FILE: emptyUserinfoFixture },
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }),
+  (error) => {
+    assert.notEqual(error.status, 0);
+    const output = `${error.stdout ?? ''}${error.stderr ?? ''}`;
+    assert.doesNotMatch(output, new RegExp(emptyUserinfoUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    return true;
+  },
+);
+rmSync(emptyUserinfoFixtureRoot, { recursive: true, force: true });
 
 const temporaryRoot = mkdtempSync(join(tmpdir(), 'everywhere-site-test-'));
 cpSync(dist, join(temporaryRoot, 'dist'), { recursive: true });
