@@ -332,6 +332,56 @@ def test_duplicate_old_file_link_record_is_migrated_to_v1_summary_only(
     assert outcome.record.attachment == attachment
     assert outcome.record.file_drive_url is None
     assert outcome.record.content_mode is ContentMode.SUMMARY_ONLY
+    assert outcome.record.body_text is None
+    assert fake_repo.saved_records[-1] == outcome.record
+
+
+@pytest.mark.parametrize(
+    ("content_type", "expected_mode", "expected_body"),
+    [
+        ("pdf", ContentMode.SUMMARY_ONLY, None),
+        ("image", ContentMode.FULL_TEXT, "附件内容需要重新判断"),
+    ],
+)
+def test_attachment_without_content_mode_is_not_duplicate_short_circuited(
+    content_type: str,
+    expected_mode: ContentMode,
+    expected_body: str | None,
+    fake_repo: FakeRepository,
+    fake_model: FakeModel,
+    fake_clock: FakeClock,
+    worker_config: WorkerConfig,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    text = "附件内容需要重新判断"
+    _patch_extract(monkeypatch, text=text, content_type=content_type)
+    attachment = AttachmentRef(name="report.pdf", file_token="base-attachment-token")
+    record = KnowledgeRecord(
+        id="rec_1",
+        attachment=attachment,
+        allow_ai=True,
+        status=Status.COMPLETED,
+        content_hash=content_hash(text),
+        analysis_schema_version="schema-v1",
+        file_drive_url=None,
+        content_mode=None,
+    )
+
+    outcome = process_record(
+        record,
+        fake_repo,
+        fake_model,
+        config=worker_config,
+        clock=fake_clock,
+    )
+
+    assert outcome.status is Status.COMPLETED
+    assert outcome.skipped_duplicate is False
+    assert fake_model.calls == 1
+    assert outcome.record.attachment == attachment
+    assert outcome.record.file_drive_url is None
+    assert outcome.record.content_mode is expected_mode
+    assert outcome.record.body_text == expected_body
     assert fake_repo.saved_records[-1] == outcome.record
 
 

@@ -52,6 +52,24 @@ uv run pytest -q tests/test_processor.py::test_duplicate_old_file_link_record_is
 
 serializer 回归测试通过实际 `_serialize_record_fields()` 断言：普通文件写回保留原 Base 附件 payload，`正文=None`、`文件云盘链接=None`、`内容保留模式=summary_only`。本轮同时同步 PRD 和旧实施计划 Task 5/6/7/8，明确 V1 Base-only attachment 与 V2 真实 Drive upload 边界。
 
+## 最后 fix round：附件 retention 幂等门禁（2026-08-19）
+
+先补充同 hash/schema、`file_drive_url=None`、`content_mode=None` 的 PDF/image 完成附件回归测试并确认 RED：
+
+```text
+uv run pytest -q tests/test_processor.py::test_attachment_without_content_mode_is_not_duplicate_short_circuited tests/test_processor.py::test_duplicate_old_file_link_record_is_migrated_to_v1_summary_only
+FF.  (2 failed, 1 passed)
+```
+
+最小修复后，attachment 只有在 `file_drive_url is None`、`content_mode == decision.mode`、`body_text == decision.body_text` 三项均满足时才允许 duplicate 短路；因此 PDF 最终写回 `summary_only`/空正文，image 按 decision 写回 `full_text`/正文。非 attachment 仍保留历史 `content_mode=None` 幂等兼容。回归 GREEN：
+
+```text
+uv run pytest -q tests/test_processor.py::test_attachment_without_content_mode_is_not_duplicate_short_circuited tests/test_processor.py::test_duplicate_old_file_link_record_is_migrated_to_v1_summary_only tests/test_processor.py::test_duplicate_v1_summary_only_file_still_short_circuits tests/test_processor.py::test_same_content_and_schema_is_idempotent
+5 passed
+```
+
+实施计划的四类输入验收已同步为 V1 Base 原附件、AI 标题/摘要/结构化分析且正文和 Drive URL 为空，V2 才验证真实 Drive 上传链接。
+
 ## 主要变更
 
 - `src/knowledge_worker/retention.py`
