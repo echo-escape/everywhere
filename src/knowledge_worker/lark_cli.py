@@ -164,25 +164,49 @@ class LarkCliRepository:
         self._runner = runner or _default_runner
 
     def list_due_records(self, *, now: datetime, limit: int) -> Sequence[KnowledgeRecord]:
-        return [record for record in self.list_pending(limit=limit) if is_due(record, now)]
+        records = self.list_pending(limit=limit, include_processing=True)
+        eligible = [
+            record
+            for record in records
+            if is_due(record, now) or record.status == Status.PROCESSING
+        ]
+        return sorted(eligible, key=_captured_at_sort_key)
 
     def save_record(self, record: KnowledgeRecord) -> None:
         self.update(record.id, _serialize_record_fields(record))
 
-    def list_pending(self, *, limit: int) -> list[KnowledgeRecord]:
+    def list_pending(
+        self, *, limit: int, include_processing: bool = False
+    ) -> list[KnowledgeRecord]:
         if limit <= 0:
             raise ValueError("limit must be positive")
-        response = self._invoke(
-            "GET",
-            _RECORD_LIST_PATH.format(app_id=self._app_id, table_id=self._table_id),
-            payload={"page_size": limit},
-        )
-        records = [parse_record(item) for item in _extract_items(response)]
-        return [
-            record
-            for record in records
-            if record.status in {Status.PENDING, Status.RETRY_WAITING}
-        ][:limit]
+        allowed_statuses = {Status.PENDING, Status.RETRY_WAITING}
+        if include_processing:
+            allowed_statuses.add(Status.PROCESSING)
+        path = _RECORD_LIST_PATH.format(app_id=self._app_id, table_id=self._table_id)
+        records: list[KnowledgeRecord] = []
+        page_token: str | None = None
+        seen_page_tokens: set[str] = set()
+
+        while len(records) < limit:
+            payload: dict[str, object] = {"page_size": limit}
+            if page_token is not None:
+                payload["page_token"] = page_token
+            response = self._invoke("GET", path, payload=payload)
+            for item in _extract_items(response):
+                record = parse_record(item)
+                if record.status in allowed_statuses:
+                    records.append(record)
+
+            next_token = _extract_page_token(response)
+            if not next_token or next_token in seen_page_tokens:
+                break
+            seen_page_tokens.add(next_token)
+            if not _has_more_pages(response):
+                break
+            page_token = next_token
+
+        return records[:limit]
 
     def claim(
         self, record: KnowledgeRecord, run_id: str, lock_time: datetime
@@ -278,6 +302,36 @@ def _extract_items(response: object) -> list[Mapping[str, Any]]:
             if isinstance(data.get("records"), list):
                 return [item for item in data["records"] if isinstance(item, Mapping)]
     return []
+
+
+def _extract_page_token(response: object) -> str | None:
+    candidates: list[Mapping[str, Any]] = []
+    if isinstance(response, Mapping):
+        candidates.append(response)
+        data = response.get("data")
+        if isinstance(data, Mapping):
+            candidates.append(data)
+    for candidate in candidates:
+        for key in ("page_token", "pageToken", "next_page_token", "nextPageToken"):
+            value = candidate.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    return None
+
+
+def _has_more_pages(response: object) -> bool:
+    candidates: list[Mapping[str, Any]] = []
+    if isinstance(response, Mapping):
+        candidates.append(response)
+        data = response.get("data")
+        if isinstance(data, Mapping):
+            candidates.append(data)
+    for candidate in candidates:
+        for key in ("has_more", "hasMore"):
+            value = candidate.get(key)
+            if isinstance(value, bool):
+                return value
+    return _extract_page_token(response) is not None
 
 
 def _extract_record(response: object) -> Mapping[str, Any] | None:
@@ -465,6 +519,15 @@ def _format_datetime(value: datetime) -> str:
     else:
         normalized = value.astimezone(UTC)
     return normalized.isoformat().replace("+00:00", "Z")
+
+
+def _captured_at_sort_key(record: KnowledgeRecord) -> float:
+    if record.captured_at is None:
+        return float("inf")
+    value = record.captured_at
+    if value.tzinfo is None or value.utcoffset() is None:
+        value = value.replace(tzinfo=UTC)
+    return value.astimezone(UTC).timestamp()
 
 
 def _clean_text(value: object) -> str | None:

@@ -1,0 +1,10 @@
+[Unit]
+Description=Knowledge worker single batch
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Code/everywhere
+EnvironmentFile=%h/Code/everywhere/.env
+ExecStart=%h/Code/everywhere/scripts/knowledge-worker-once.sh

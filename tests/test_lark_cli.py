@@ -117,6 +117,89 @@ def test_list_pending_uses_limit_and_parses_records() -> None:
     assert app_token not in calls[0][0]
 
 
+def test_list_pending_follows_page_tokens_until_it_finds_eligible_records() -> None:
+    payloads: list[dict[str, object] | None] = []
+
+    def runner(args: list[str], env: dict[str, str], payload: dict[str, object] | None):
+        del args, env
+        payloads.append(payload)
+        if len(payloads) == 1:
+            return {
+                "data": {
+                    "items": [
+                        {"record_id": "done", "fields": {"状态": "Completed"}}
+                    ],
+                    "page_token": "next-page",
+                    "has_more": True,
+                }
+            }
+        return {
+            "data": {
+                "items": [
+                    {"record_id": "pending", "fields": {"状态": "Pending"}}
+                ],
+                "has_more": False,
+            }
+        }
+
+    repo = LarkCliRepository(
+        app_id="app_id",
+        app_token="secret-app-token",
+        table_id="tbl",
+        runner=runner,
+    )
+
+    assert [record.id for record in repo.list_pending(limit=1)] == ["pending"]
+    assert payloads == [{"page_size": 1}, {"page_size": 1, "page_token": "next-page"}]
+
+
+def test_list_due_records_includes_processing_snapshots_for_stale_lock_recovery() -> None:
+    def runner(args: list[str], env: dict[str, str], payload: dict[str, object] | None):
+        del env, payload
+        assert args[1] == "GET"
+        return {
+            "items": [
+                {
+                    "record_id": "active",
+                    "fields": {
+                        "状态": "Processing",
+                        "锁定时间": "2026-08-18T01:00:00Z",
+                        "收集时间": "2026-08-18T01:00:00Z",
+                    },
+                },
+                {
+                    "record_id": "stale",
+                    "fields": {
+                        "状态": "Processing",
+                        "锁定时间": "2026-08-17T00:00:00Z",
+                        "收集时间": "2026-08-17T00:00:00Z",
+                    },
+                },
+                {
+                    "record_id": "pending",
+                    "fields": {
+                        "状态": "Pending",
+                        "收集时间": "2026-08-16T00:00:00Z",
+                    },
+                },
+            ]
+        }
+
+    repo = LarkCliRepository(
+        app_id="app_id",
+        app_token="secret-app-token",
+        table_id="tbl",
+        runner=runner,
+    )
+
+    records = repo.list_due_records(
+        now=datetime(2026, 8, 18, 2, 0, tzinfo=UTC),
+        limit=3,
+    )
+
+    assert [record.id for record in records] == ["pending", "stale", "active"]
+
+
 def test_runner_receives_token_only_in_environment() -> None:
     calls: list[tuple[list[str], dict[str, str], dict[str, object] | None]] = []
     app_token = "secret-app-token"

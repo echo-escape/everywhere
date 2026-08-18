@@ -13,6 +13,7 @@ class ConfigurationError(ValueError):
 
 _POSITIVE_INTEGER = re.compile(r"^[1-9][0-9]*$")
 _STRING_FIELDS = (
+    "lark_app_id",
     "lark_app_token",
     "lark_table_id",
     "deepseek_api_key",
@@ -51,6 +52,7 @@ def _read_positive_integer(name: str, default: int) -> int:
 class WorkerConfig:
     """Validated settings used by the worker and future CLI entry points."""
 
+    lark_app_id: str = ""
     lark_app_token: str = ""
     lark_table_id: str = ""
     deepseek_api_key: str = ""
@@ -89,6 +91,7 @@ class WorkerConfig:
         enabled without requiring credentials from the other integration.
         """
         config = cls(
+            lark_app_id=os.environ.get("LARK_APP_ID", "").strip(),
             lark_app_token=os.environ.get("LARK_APP_TOKEN", "").strip(),
             lark_table_id=os.environ.get("LARK_TABLE_ID", "").strip(),
             deepseek_api_key=os.environ.get("DEEPSEEK_API_KEY", "").strip(),

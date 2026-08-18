@@ -6,7 +6,7 @@
 
 ## 当前状态
 
-任务 1 至任务 8 已完成并经过当前环境验证，下一步从任务 9 的单次运行 CLI 和运行摘要开始。
+任务 1 至任务 10 已完成并经过当前环境验证；当前实现已包含单次运行 CLI、fake adapter 集成测试、启动脚本和 systemd 示例。
 
 当前工作区已初始化 Git，当前分支为 `codex/knowledge-capture-v1`，尚未创建提交。初始化前 `git status` 和 `git diff` 均因缺少 `.git` 报错；初始化后所有项目文件首次显示为未跟踪，`git diff` 在没有已跟踪文件时为空。`.superpowers/` 是技能运行产生的临时目录，已加入 `.gitignore`。
 
@@ -43,20 +43,22 @@
 - 真实 PDF/Office/OCR 运行时分支尚未在当前环境安装依赖并实测。
 - 飞书真实 Base/Drive 命令形状和附件下载响应尚未在生产账号上验证；当前适配器是 provisional。
 - 当前 lark-cli 只能支持 GET 快照校验后 PATCH，无法提供真正原子 CAS；该限制已记录在任务 8 审查中。
-- `knowledge-worker --once` 的完整处理逻辑尚未实现；当前命令入口只是 bootstrap。
-- 集成测试、fake repository/model、启动脚本和 systemd oneshot 示例尚未实现。
-- PRD 的 AC-01 至 AC-10 尚未完成端到端验证。
+- `knowledge-worker --once` 已实现，但真实 Lark/DeepSeek 账号链路尚未在当前环境验证。
+- fake repository/model 集成测试、启动脚本和 systemd oneshot 示例已实现。
+- PRD 的 AC-01 至 AC-10 已完成离线行为覆盖；真实 Base 表单、权限和外部服务验证仍待生产环境执行。
 - 尚未选择并验证实际 Linux 环境中的文档解析器、OCR 引擎、DeepSeek 模型和 Base 附件下载方案。
 
 ## 当前正在处理
 
-任务 4 至任务 8 已完成：
+任务 4 至任务 10 已完成：
 
 - 任务 4：内容规范化、哈希、标题和分块。
 - 任务 5：网页、文本摘录、PDF/Office/OCR 可选提取器和临时文件清理。
 - 任务 6：严格五字段 DeepSeek JSON 校验、HTTP 客户端和 NullModelClient。
 - 任务 7：provisional lark-cli repository、记录映射、claim/update 和附件下载。
 - 任务 8：processor 状态机、锁/幂等、重试、AI skip、错误状态和清理。
+- 任务 9：`--once`、批次限制、dry-run、JSON 运行摘要和退出码。
+- 任务 10：离线端到端 fixture、启动脚本、systemd 示例和运维 README。
 
 任务 4 的测试已经覆盖：
 
@@ -80,12 +82,12 @@
 - `uv.lock`：由 `uv` 生成的依赖锁文件。
 - `.env.example`：Lark、DeepSeek、批处理、锁和临时目录配置占位符。
 - `.gitignore`：忽略 `.env`、`.venv`、缓存、临时目录、构建产物和 egg-info。
-- `README.md`：安装、测试、安全说明、Base 字段和当前 CLI bootstrap 状态。
+- `README.md`：安装、测试、安全说明、Base 字段、队列规则、CLI 和运维说明。
 
 ### 源码
 
 - `src/knowledge_worker/__init__.py`：包版本 `0.1.0`。
-- `src/knowledge_worker/cli.py`：当前只支持 `--help` 和 `--version` 的最小入口；尚未实现 `--once`。
+- `src/knowledge_worker/cli.py`：单次批处理编排、运行摘要、dry-run 和 CLI 入口。
 - `src/knowledge_worker/domain.py`：状态、记录、附件、分析结果、输入选择、锁判断和幂等键。
 - `src/knowledge_worker/errors.py`：领域异常，并复用统一脱敏入口。
 - `src/knowledge_worker/config.py`：环境配置读取、直接构造校验和按需凭据校验。
@@ -95,7 +97,7 @@
 - `src/knowledge_worker/extractors.py`：文本/HTML/可选文档/OCR 提取与清理路径。
 - `src/knowledge_worker/ports.py`：repository、model、clock 和 claim 边界协议。
 - `src/knowledge_worker/deepseek.py`：严格分析结果校验和 DeepSeek 客户端。
-- `src/knowledge_worker/lark_cli.py`：provisional lark-cli repository 适配器。
+- `src/knowledge_worker/lark_cli.py`：provisional lark-cli repository 适配器，包含候选状态分页和 stale-lock 候选读取。
 - `src/knowledge_worker/processor.py`：单记录状态机和结果写回流程。
 
 ### 测试
@@ -106,6 +108,10 @@
 - `tests/test_config_and_retry.py`：配置、重试和脱敏测试；目前包含大量安全边界回归用例。
 - `tests/test_content.py`：任务 4 的规范化、哈希、标题和分块测试。
 - `tests/test_extractors.py`、`tests/test_deepseek.py`、`tests/test_lark_cli.py`、`tests/test_processor.py`：任务 5 至任务 8 的定向测试。
+- `tests/test_cli.py`：任务 9 的批处理、dry-run、摘要和退出行为测试。
+- `tests/integration/test_end_to_end.py`：任务 10 的 fake adapter 离线端到端测试。
+- `scripts/knowledge-worker-once.sh`：仓库根目录定位和单次 CLI 包装脚本。
+- `systemd/knowledge-worker.service.example`：不含密钥的 oneshot 服务示例。
 
 ### 文档
 
@@ -119,11 +125,11 @@
 
 ### 已通过
 
-任务 8 修复后的当前代理验证结果：
+任务 10 和 stale-lock/pagination 修复后的最终验证结果：
 
 ```text
 uv run pytest -q
-225 passed
+240 passed
 ```
 
 任务 3 最终定向结果为：
@@ -143,8 +149,11 @@ passed
 
 - `uv sync --locked`：通过
 - `uv lock --check`：通过
-- `uv run knowledge-worker --help`：通过
+- `uv run knowledge-worker --help`：通过，包含 `--once`、`--batch-limit` 和 `--dry-run`
 - `uv run knowledge-worker --version`：输出 `0.1.0`
+- `bash -n scripts/knowledge-worker-once.sh` 和可执行位检查：通过
+- systemd 示例结构检查：通过；`systemd-analyze verify` 不接受 `.service.example` 文件名
+- 密钥扫描：仅命中测试/计划中的故意占位字符串，未发现真实密钥
 
 其他当前验证：
 
@@ -167,9 +176,9 @@ git diff --check
 
 ## 已知问题与阻塞点
 
-1. `knowledge-worker --once` 虽然已经声明为产品目标和 console script 入口，但当前 bootstrap 不接受 `--once`，这是预期的未完成状态。
-2. 飞书 CLI 的实际 Base/Drive 命令和附件下载响应尚未在生产账号验证，不能直接假设 README 的 provisional 契约可生产使用。
-3. 当前 claim 是 GET+PATCH+回读验证，不是真正原子 CAS；需要后续基于实际 API 能力补强。
+1. 飞书 CLI 的实际 Base/Drive 命令、分页响应、授权范围和附件下载响应尚未在生产账号验证，当前适配器仍是 provisional。
+2. 当前 claim 是 GET+PATCH+回读验证，不是真正原子 CAS；需要后续基于实际 API 能力补强。
+3. 可选 PDF/Office/OCR 运行时和 DeepSeek 网络调用尚未在当前环境做真实服务验证。
 4. `logging_utils.py` 的安全边界测试很多，后续任何缩短或重构脱敏逻辑的改动都必须先保留这些回归测试。
 5. Python 包要求 `>=3.11`，当前验证环境是 Python 3.14；尚未在 Python 3.11/3.12/3.13 上验证。
 
@@ -185,6 +194,6 @@ git diff --check
 
 ## 下一步可直接执行
 
-1. 实现任务 9 完整 `--once` CLI，输出运行摘要并保留 bootstrap 的 `--help`/`--version` 行为。
-2. 实现任务 10 的端到端 fake adapter 测试、shell 启动脚本、systemd 示例和 README 运维说明。
-3. 最后执行全量测试、锁检查、编译检查、`--help`/`--version`，以及密钥/完整原文扫描，再根据实际 Linux 和飞书环境完成 PRD 的实施前验证项。
+1. 在目标 Linux 主机上用实际 `lark-cli --help` 核对 API 命令、分页字段、权限和附件下载响应。
+2. 配置真实 Base 表单/字段/视图与 `.env`，执行一次受控的 `--dry-run`，再执行真实单次批处理。
+3. 在具备可选依赖和真实 DeepSeek 凭据的环境中完成 PDF/Office/OCR/模型链路验证，并补齐 Python 3.11-3.13 矩阵。
