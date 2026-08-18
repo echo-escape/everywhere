@@ -145,9 +145,9 @@ def test_iter_public_source_records_reads_every_offset_page_and_preserves_checkb
 def test_iter_public_source_records_decodes_real_json_matrix_response() -> None:
     response = {
         "data": {
-            "fields": ["资料标题", "状态", "公开展示"],
+            "fields": ["资料标题", "状态", "内容保留模式", "公开展示"],
             "record_id_list": ["rec_matrix"],
-            "data": [["公开测试", ["Completed"], True]],
+            "data": [["公开测试", ["Completed"], ["summary_only"], True]],
             "has_more": False,
         }
     }
@@ -161,7 +161,12 @@ def test_iter_public_source_records_decodes_real_json_matrix_response() -> None:
     assert list(repo.iter_public_source_records()) == [
         PublicSourceRecord(
             record_id="rec_matrix",
-            fields={"资料标题": "公开测试", "状态": "Completed", "公开展示": True},
+            fields={
+                "资料标题": "公开测试",
+                "状态": "Completed",
+                "内容保留模式": "summary_only",
+                "公开展示": True,
+            },
         )
     ]
 

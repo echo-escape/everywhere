@@ -7,7 +7,12 @@ import pytest
 
 from knowledge_worker.domain import AttachmentRef, KnowledgeRecord, Status
 from knowledge_worker.errors import PermanentProcessingError, RetryableProcessingError
-from knowledge_worker.lark_cli import LarkCliRepository, parse_record
+from knowledge_worker.lark_cli import (
+    LarkCliRepository,
+    _serialize_record_fields,
+    parse_record,
+)
+from knowledge_worker.retention import ContentMode
 
 
 def test_parse_record_maps_base_fields_without_exposing_full_text() -> None:
@@ -30,6 +35,40 @@ def test_parse_record_maps_base_fields_without_exposing_full_text() -> None:
     assert record.text_excerpt == "copy"
     assert record.allow_ai is True
     assert record.captured_at == datetime(2026, 8, 17, 10, 0, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [(None, None), (False, False), (True, True)],
+)
+def test_parse_record_preserves_optional_checkbox_state(raw, expected) -> None:
+    record = parse_record(
+        {
+            "record_id": "rec_1",
+            "fields": {"允许 AI 分析": raw, "公开展示": raw},
+        }
+    )
+
+    assert record.allow_ai is expected
+    assert record.public_visible is expected
+
+
+def test_serialize_record_writes_and_clears_v12_managed_fields() -> None:
+    record = KnowledgeRecord(
+        id="rec_1",
+        body_text=None,
+        file_drive_url=None,
+        content_mode=ContentMode.SUMMARY_ONLY,
+        public_visible=True,
+        allow_ai=True,
+    )
+
+    fields = _serialize_record_fields(record)
+
+    assert fields["正文"] is None
+    assert fields["文件云盘链接"] is None
+    assert fields["内容保留模式"] == ["summary_only"]
+    assert fields["公开展示"] is True
 
 
 def test_parse_record_maps_base_millisecond_timestamps() -> None:
@@ -453,7 +492,9 @@ def test_save_record_emits_cleared_analysis_fields_as_nulls_and_empty_lists() ->
             {
                 "fields": {
                     "状态": "Failed",
-                    "允许 AI 分析": True,
+                    "正文": None,
+                    "文件云盘链接": None,
+                    "内容保留模式": None,
                     "重试次数": 0,
                     "运行 ID": None,
                     "下次重试时间": None,

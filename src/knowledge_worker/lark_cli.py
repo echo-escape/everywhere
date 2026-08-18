@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 from .domain import AttachmentRef, KnowledgeRecord, Status, is_due
 from .errors import PermanentProcessingError, RetryableProcessingError
 from .public_site import PublicSourceRecord
+from .retention import ContentMode
 
 _FIELD_TITLE = "资料标题"
 _FIELD_LINK = "原始链接"
@@ -23,6 +24,10 @@ _FIELD_EXCERPT = "文本摘录"
 _FIELD_SOURCE = "来源"
 _FIELD_NOTE = "备注"
 _FIELD_ALLOW_AI = "允许 AI 分析"
+_FIELD_PUBLIC = "公开展示"
+_FIELD_BODY = "正文"
+_FIELD_FILE_DRIVE_URL = "文件云盘链接"
+_FIELD_CONTENT_MODE = "内容保留模式"
 _FIELD_CAPTURED_AT = "收集时间"
 _FIELD_STATUS = "状态"
 _FIELD_RETRY_COUNT = "重试次数"
@@ -127,7 +132,11 @@ def parse_record(payload: Mapping[str, Any]) -> KnowledgeRecord:
         text_excerpt=_clean_text(fields.get(_FIELD_EXCERPT)),
         source=_clean_text(fields.get(_FIELD_SOURCE)),
         note=_clean_text(fields.get(_FIELD_NOTE)),
-        allow_ai=_parse_bool(fields.get(_FIELD_ALLOW_AI), default=True),
+        allow_ai=_parse_optional_bool(fields.get(_FIELD_ALLOW_AI)),
+        public_visible=_parse_optional_bool(fields.get(_FIELD_PUBLIC)),
+        body_text=_clean_text(fields.get(_FIELD_BODY)),
+        file_drive_url=_clean_text(fields.get(_FIELD_FILE_DRIVE_URL)),
+        content_mode=_parse_content_mode(fields.get(_FIELD_CONTENT_MODE)),
         captured_at=_parse_datetime(fields.get(_FIELD_CAPTURED_AT)),
         status=status,
         retry_count=_parse_int(fields.get(_FIELD_RETRY_COUNT), default=0),
@@ -453,9 +462,10 @@ def _extract_public_record_items(response: object) -> list[Mapping[str, Any]]:
 
 def _normalize_public_record_fields(fields: Mapping[str, Any]) -> dict[str, Any]:
     normalized = dict(fields)
-    status = normalized.get("状态")
-    if isinstance(status, list) and len(status) == 1 and isinstance(status[0], str):
-        normalized["状态"] = status[0]
+    for field_name in (_FIELD_STATUS, _FIELD_CONTENT_MODE):
+        value = normalized.get(field_name)
+        if isinstance(value, list) and len(value) == 1 and isinstance(value[0], str):
+            normalized[field_name] = value[0]
     return normalized
 
 
@@ -557,6 +567,12 @@ def _serialize_record_fields(record: KnowledgeRecord) -> dict[str, object]:
 
     if record.allow_ai is not None:
         fields[_FIELD_ALLOW_AI] = record.allow_ai
+    if record.public_visible is not None:
+        fields[_FIELD_PUBLIC] = record.public_visible
+    fields[_FIELD_BODY] = record.body_text
+    fields[_FIELD_FILE_DRIVE_URL] = record.file_drive_url
+    content_mode = _clean_text(record.content_mode)
+    fields[_FIELD_CONTENT_MODE] = [content_mode] if content_mode is not None else None
     if record.captured_at is not None:
         fields[_FIELD_CAPTURED_AT] = _format_datetime(record.captured_at)
     if record.retry_count is not None:
@@ -643,18 +659,35 @@ def _parse_string_list(value: object) -> tuple[str, ...]:
     return tuple(strings)
 
 
-def _parse_bool(value: object, *, default: bool) -> bool:
+def _parse_optional_bool(value: object) -> bool | None:
     if isinstance(value, bool):
         return value
     if isinstance(value, int):
-        return value != 0
+        if value == 1:
+            return True
+        if value == 0:
+            return False
     if isinstance(value, str):
         normalized = value.strip().casefold()
         if normalized in {"true", "1", "yes", "y", "on"}:
             return True
         if normalized in {"false", "0", "no", "n", "off"}:
             return False
-    return default
+    return None
+
+
+def _parse_content_mode(value: object) -> ContentMode | str | None:
+    if isinstance(value, list):
+        if len(value) != 1:
+            return None
+        value = value[0]
+    mode_text = _clean_text(value)
+    if mode_text is None:
+        return None
+    try:
+        return ContentMode(mode_text)
+    except ValueError:
+        return mode_text
 
 
 def _parse_int(value: object, default: int | None = None) -> int | None:
