@@ -242,7 +242,7 @@ class LarkCliRepository:
         self, record_id: str, fields: Mapping[str, object]
     ) -> KnowledgeRecord | None:
         response = self._invoke(
-            "PATCH",
+            "PUT",
             _RECORD_PATH.format(
                 app_id=self._app_id,
                 table_id=self._table_id,
@@ -385,8 +385,6 @@ def _serialize_record_fields(record: KnowledgeRecord) -> dict[str, object]:
         (_FIELD_EXCERPT, record.text_excerpt),
         (_FIELD_SOURCE, record.source),
         (_FIELD_NOTE, record.note),
-        (_FIELD_RUN_ID, record.run_id),
-        (_FIELD_ERROR, record.error),
         (_FIELD_CONTENT_HASH, record.content_hash),
         (_FIELD_CONTENT_TYPE, record.content_type),
     )
@@ -400,10 +398,14 @@ def _serialize_record_fields(record: KnowledgeRecord) -> dict[str, object]:
         fields[_FIELD_CAPTURED_AT] = _format_datetime(record.captured_at)
     if record.retry_count is not None:
         fields[_FIELD_RETRY_COUNT] = record.retry_count
-    if record.retry_after is not None:
-        fields[_FIELD_RETRY_AFTER] = _format_datetime(record.retry_after)
-    if record.lock_time is not None:
-        fields[_FIELD_LOCK_TIME] = _format_datetime(record.lock_time)
+    fields[_FIELD_RUN_ID] = record.run_id
+    fields[_FIELD_ERROR] = record.error
+    fields[_FIELD_RETRY_AFTER] = (
+        _format_datetime(record.retry_after) if record.retry_after is not None else None
+    )
+    fields[_FIELD_LOCK_TIME] = (
+        _format_datetime(record.lock_time) if record.lock_time is not None else None
+    )
     if record.extracted_char_count is not None:
         fields[_FIELD_EXTRACTED_CHAR_COUNT] = record.extracted_char_count
     fields[_FIELD_ANALYZED_AT] = (
@@ -412,9 +414,9 @@ def _serialize_record_fields(record: KnowledgeRecord) -> dict[str, object]:
     fields[_FIELD_SCHEMA_VERSION] = record.analysis_schema_version
     fields[_FIELD_SUMMARY] = record.summary_zh
     fields[_FIELD_LIMITATIONS] = record.limitations_zh
-    fields[_FIELD_KEY_POINTS] = list(record.key_points_zh)
-    fields[_FIELD_TOPIC_TAGS] = list(record.topic_tags_zh)
-    fields[_FIELD_FOLLOW_UP] = list(record.follow_up_items_zh)
+    fields[_FIELD_KEY_POINTS] = "\n".join(record.key_points_zh) if record.key_points_zh else None
+    fields[_FIELD_TOPIC_TAGS] = "\n".join(record.topic_tags_zh) if record.topic_tags_zh else None
+    fields[_FIELD_FOLLOW_UP] = "\n".join(record.follow_up_items_zh) if record.follow_up_items_zh else None
     if record.attachment is not None and record.attachment.is_valid():
         fields[_FIELD_ATTACHMENT] = [_serialize_attachment(record.attachment)]
     return fields
@@ -466,6 +468,8 @@ def _parse_attachment(value: object) -> AttachmentRef | None:
 
 
 def _parse_string_list(value: object) -> tuple[str, ...]:
+    if isinstance(value, str):
+        return tuple(line.strip() for line in value.splitlines() if line.strip())
     if not isinstance(value, list):
         return ()
     strings: list[str] = []
@@ -504,6 +508,11 @@ def _parse_int(value: object, default: int | None = None) -> int | None:
 
 
 def _parse_datetime(value: object) -> datetime | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        try:
+            return datetime.fromtimestamp(value / 1000, tz=UTC)
+        except (OSError, OverflowError, ValueError):
+            return None
     text = _clean_text(value)
     if text is None:
         return None
@@ -513,12 +522,12 @@ def _parse_datetime(value: object) -> datetime | None:
         return None
 
 
-def _format_datetime(value: datetime) -> str:
+def _format_datetime(value: datetime) -> int:
     if value.tzinfo is None or value.utcoffset() is None:
         normalized = value.replace(tzinfo=UTC)
     else:
         normalized = value.astimezone(UTC)
-    return normalized.isoformat().replace("+00:00", "Z")
+    return round(normalized.timestamp() * 1000)
 
 
 def _captured_at_sort_key(record: KnowledgeRecord) -> float:

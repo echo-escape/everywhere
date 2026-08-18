@@ -165,7 +165,19 @@ def test_deepseek_client_uses_configured_request_payload_headers_and_timeout() -
     payload = json.loads(request.data.decode("utf-8"))
     assert payload == {
         "model": "deepseek-chat",
-        "messages": [{"role": "user", "content": "请总结这段内容"}],
+        "messages": [
+            {
+                "role": "system",
+                "content": (
+                    "请只返回有效 JSON 对象，且必须包含以下五个键："
+                    "summary_zh、key_points_zh、topic_tags_zh、"
+                    "follow_up_items_zh、limitations_zh。"
+                    "summary_zh 和 limitations_zh 必须是字符串；"
+                    "key_points_zh、topic_tags_zh、follow_up_items_zh 必须是字符串数组。"
+                ),
+            },
+            {"role": "user", "content": "请总结这段内容"},
+        ],
         "response_format": {"type": "json_object"},
     }
 

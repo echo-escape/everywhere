@@ -32,6 +32,20 @@ def test_parse_record_maps_base_fields_without_exposing_full_text() -> None:
     assert record.captured_at == datetime(2026, 8, 17, 10, 0, tzinfo=UTC)
 
 
+def test_parse_record_maps_base_millisecond_timestamps() -> None:
+    record = parse_record(
+        {
+            "record_id": "rec_1",
+            "fields": {
+                "状态": "Processing",
+                "锁定时间": 1786968000000,
+            },
+        }
+    )
+
+    assert record.lock_time == datetime(2026, 8, 17, 12, 0, tzinfo=UTC)
+
+
 def test_parse_record_maps_attachment_fields_to_attachment_ref() -> None:
     record = parse_record(
         {
@@ -77,7 +91,7 @@ def test_parse_record_handles_sparse_and_invalid_values_defensively() -> None:
     assert record.status == "Unknown"
     assert record.allow_ai is True
     assert record.retry_count == 0
-    assert record.key_points_zh == ()
+    assert record.key_points_zh == ("not-a-list",)
     assert record.attachment is None
 
 
@@ -284,14 +298,14 @@ def test_claim_updates_processing_fields() -> None:
         (
             [
                 "api",
-                "PATCH",
+                "PUT",
                 "/open-apis/bitable/v1/apps/app_id/tables/tbl/records/rec_1",
             ],
             {
                 "fields": {
                     "状态": "Processing",
                     "运行 ID": "run_1",
-                    "锁定时间": "2026-08-17T12:00:00Z",
+                    "锁定时间": 1786968000000,
                 }
             },
         )
@@ -370,7 +384,7 @@ def test_claim_refuses_patch_result_that_does_not_return_requested_run_id() -> N
     )
 
     assert claimed is None
-    assert [call[0][1] for call in calls] == ["GET", "PATCH"]
+    assert [call[0][1] for call in calls] == ["GET", "PUT"]
 
 
 def test_update_passes_fields_as_json_payload() -> None:
@@ -393,7 +407,7 @@ def test_update_passes_fields_as_json_payload() -> None:
         (
             [
                 "api",
-                "PATCH",
+                "PUT",
                 "/open-apis/bitable/v1/apps/app_id/tables/tbl/records/rec_1",
             ],
             {"fields": {"状态": "Processing", "运行 ID": "run_1"}},
@@ -433,7 +447,7 @@ def test_save_record_emits_cleared_analysis_fields_as_nulls_and_empty_lists() ->
         (
             [
                 "api",
-                "PATCH",
+                "PUT",
                 "/open-apis/bitable/v1/apps/app_id/tables/tbl/records/rec_1",
             ],
             {
@@ -441,10 +455,14 @@ def test_save_record_emits_cleared_analysis_fields_as_nulls_and_empty_lists() ->
                     "状态": "Failed",
                     "允许 AI 分析": True,
                     "重试次数": 0,
+                    "运行 ID": None,
+                    "下次重试时间": None,
+                    "锁定时间": None,
+                    "错误信息": None,
                     "中文摘要": None,
-                    "关键观点": [],
-                    "主题标签": [],
-                    "待办/后续研究": [],
+                    "关键观点": None,
+                    "主题标签": None,
+                    "待办/后续研究": None,
                     "局限性说明": None,
                     "分析时间": None,
                     "分析结构版本": None,

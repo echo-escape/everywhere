@@ -23,6 +23,13 @@ _EXPECTED_KEYS = (
 )
 _LIST_KEYS = ("key_points_zh", "topic_tags_zh", "follow_up_items_zh")
 _SCALAR_KEYS = ("summary_zh", "limitations_zh")
+_JSON_SCHEMA_INSTRUCTION = (
+    "请只返回有效 JSON 对象，且必须包含以下五个键："
+    "summary_zh、key_points_zh、topic_tags_zh、"
+    "follow_up_items_zh、limitations_zh。"
+    "summary_zh 和 limitations_zh 必须是字符串；"
+    "key_points_zh、topic_tags_zh、follow_up_items_zh 必须是字符串数组。"
+)
 
 
 class _Opener(Protocol):
@@ -97,7 +104,10 @@ class DeepSeekClient(ModelClient):
             data=json.dumps(
                 {
                     "model": self.config.deepseek_model,
-                    "messages": [{"role": "user", "content": text}],
+                    "messages": [
+                        {"role": "system", "content": _JSON_SCHEMA_INSTRUCTION},
+                        {"role": "user", "content": text},
+                    ],
                     "response_format": {"type": "json_object"},
                 },
                 ensure_ascii=False,
