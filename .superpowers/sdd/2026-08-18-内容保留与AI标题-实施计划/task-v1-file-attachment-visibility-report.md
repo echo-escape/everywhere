@@ -11,6 +11,8 @@
 - 非图片 attachment 的 retention policy 为 `summary_only`，`requires_drive_link=False`。
 - processor 仍可临时下载/解析文件并调用 AI，但最终记录写入 AI 标题、摘要和结构化分析，`body_text=None`、`file_drive_url=None`、`content_mode=summary_only`。
 - 原始 Base `attachment` 对象保持不变；注入会失败的 archive 在有/无 `LARK_DRIVE_BASE_URL` 时均未被调用。
+- Lark public adapter 在构造 `PublicSourceRecord` 前只投影 `_REQUIRED_PUBLIC_FIELDS`；真实 Base 的 `附件`、文本摘录和备注不会进入 public exporter，strict `public_site` 对 direct fake source 的未知字段拒绝仍保留。
+- `KnowledgeRecord` 保留 primary `attachment` 并新增冻结的 `attachments` tuple；parse/serialize roundtrip 保留全部有效附件，首项作为处理 primary，旧的单附件构造自动归一化。
 - `ContentMode.FILE_LINK_ONLY`、`FileArchive`、`LarkDriveArchive` 和合法 V2 public schema/渲染兼容测试保留。
 - `LarkDriveArchive` 的 V2 路径不再把 Base attachment `file_token` 直拼为 URL；没有既有合法 Drive URL 时统一要求真实 upload runner，并使用上传响应 token。
 - public snapshot/export/website 对 V1 summary-only 文件不渲染文件链接或 Base 附件字段；V2 合法 `file_link_only` 链接渲染仍保留。
@@ -70,6 +72,17 @@ uv run pytest -q tests/test_processor.py::test_attachment_without_content_mode_i
 
 实施计划的四类输入验收已同步为 V1 Base 原附件、AI 标题/摘要/结构化分析且正文和 Drive URL 为空，V2 才验证真实 Drive 上传链接。
 
+## Whole-branch review fix：public projection 与多附件保留（2026-08-19）
+
+先补测试并确认 RED：
+
+```text
+uv run pytest -q tests/test_public_lark_source.py::test_iter_public_source_records_projects_private_attachment_fields tests/test_lark_cli.py::test_parse_and_serialize_preserve_all_attachments_with_first_as_primary tests/test_domain.py::test_manual_attachment_is_normalized_as_primary_attachment_tuple
+FFF
+```
+
+失败分别覆盖了 public adapter 泄漏私有字段、`KnowledgeRecord` 缺失 `attachments`，以及多附件 parse/serialize 丢失后项。GREEN 后将回归断言合并到既有 adapter/domain 测试，避免无意义增加测试计数；受影响 focused suite 为 `130 passed`。direct `FakePublicSource` 的未知字段拒绝测试继续通过。
+
 ## 主要变更
 
 - `src/knowledge_worker/retention.py`
@@ -89,7 +102,7 @@ uv run pytest -q tests/test_processor.py::test_attachment_without_content_mode_i
 - 基线 Python：`431 passed`。
 - retention + processor：`46 passed`。
 - retention + processor + LarkDrive + public/export：`116 passed`。
-- Python 全量：`434 passed`。
+- Python 全量：`438 passed`。
 - public site + export：`51 passed`。
 - web `pnpm test`：通过，含 fixture 和默认快照 Astro build。
 - web `pnpm build`：通过。

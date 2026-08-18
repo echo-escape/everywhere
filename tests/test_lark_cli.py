@@ -100,30 +100,47 @@ def test_parse_record_maps_base_millisecond_timestamps() -> None:
 
 
 def test_parse_record_maps_attachment_fields_to_attachment_ref() -> None:
-    record = parse_record(
+    attachments = [
         {
-            "record_id": "rec_2",
-            "fields": {
-                "附件": [
-                    {
-                        "name": "notes.pdf",
-                        "url": "https://files.example/notes.pdf",
-                        "type": "application/pdf",
-                        "file_token": "file_tok_1",
-                        "size": 1234,
-                    }
-                ]
-            },
-        }
-    )
+            "name": "first.pdf",
+            "url": "https://files.example/first.pdf",
+            "type": "application/pdf",
+            "file_token": "file_tok_1",
+            "size": 1234,
+        },
+        {
+            "name": "second.xlsx",
+            "url": "https://files.example/second.xlsx",
+            "type": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "file_token": "file_tok_2",
+            "size": 2345,
+        },
+        {
+            "name": "third.png",
+            "url": "https://files.example/third.png",
+            "type": "image/png",
+            "file_token": "file_tok_3",
+            "size": 3456,
+        },
+    ]
 
-    assert record.attachment == AttachmentRef(
-        name="notes.pdf",
-        download_url="https://files.example/notes.pdf",
-        content_type="application/pdf",
-        file_token="file_tok_1",
-        size=1234,
+    record = parse_record(
+        {"record_id": "rec_multi", "fields": {"附件": attachments}}
     )
+    fields = _serialize_record_fields(record)
+
+    assert record.attachments == tuple(
+        AttachmentRef(
+            name=item["name"],
+            download_url=item["url"],
+            content_type=item["type"],
+            file_token=item["file_token"],
+            size=item["size"],
+        )
+        for item in attachments
+    )
+    assert record.attachment == record.attachments[0]
+    assert fields["附件"] == attachments
 
 
 def test_parse_record_handles_sparse_and_invalid_values_defensively() -> None:

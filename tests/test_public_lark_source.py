@@ -53,7 +53,7 @@ def test_public_field_names_reads_typed_and_raw_field_responses(
     assert app_token not in calls[0][0]
 
 
-def test_iter_public_source_records_reads_every_offset_page_and_preserves_checkbox_values() -> None:
+def test_iter_public_source_records_reads_every_offset_page_and_projects_public_fields() -> None:
     calls: list[tuple[list[str], dict[str, str], dict[str, object] | None]] = []
     app_token = "secret-app-token"
 
@@ -64,7 +64,12 @@ def test_iter_public_source_records_reads_every_offset_page_and_preserves_checkb
                 "items": [
                     {
                         "record_id": "rec_first",
-                        "fields": {"公开展示": True, "私人输入": "do not transform"},
+                        "fields": {
+                            "公开展示": True,
+                            "附件": [{"name": "private.pdf", "file_token": "raw-token"}],
+                            "文本摘录": "private excerpt",
+                            "备注": "private note",
+                        },
                     },
                     {
                         "recordId": "rec_string",
@@ -94,7 +99,7 @@ def test_iter_public_source_records_reads_every_offset_page_and_preserves_checkb
     assert records == [
         PublicSourceRecord(
             record_id="rec_first",
-            fields={"公开展示": True, "私人输入": "do not transform"},
+            fields={"公开展示": True},
         ),
         PublicSourceRecord(record_id="rec_string", fields={"公开展示": "true"}),
         PublicSourceRecord(record_id="rec_last", fields={"公开展示": False}),

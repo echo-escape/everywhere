@@ -2,7 +2,7 @@
 
 [![Python Version](https://img.shields.io/badge/python-3.11%2B-blue)](https://www.python.org/)
 [![Dependency Manager](https://img.shields.io/badge/uv-managed-violet)](https://github.com/astral-sh/uv)
-[![Test Suite](https://img.shields.io/badge/tests-434%20passed-green)](tests/)
+[![Test Suite](https://img.shields.io/badge/tests-438%20passed-green)](tests/)
 
 Knowledge Worker 是一个面向个人知识收集的 Python worker：把飞书多维表格（Lark Base）作为低门槛收集入口，在 Linux 上按需批量处理网页、文本摘录、PDF、Office 文件和图片，再调用 DeepSeek 生成结构化中文结果并写回原表格。
 

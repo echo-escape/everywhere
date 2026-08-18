@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 
 from .domain import AttachmentRef, KnowledgeRecord, Status, is_due
 from .errors import PermanentProcessingError, RetryableProcessingError
-from .public_site import PublicSourceRecord
+from .public_site import PublicSourceRecord, _REQUIRED_PUBLIC_FIELDS
 from .retention import ContentMode
 
 _FIELD_TITLE = "资料标题"
@@ -115,6 +115,7 @@ def parse_record(payload: Mapping[str, Any]) -> KnowledgeRecord:
     record_id = _clean_text(payload.get("record_id")) or _clean_text(payload.get("recordId"))
     if record_id is None:
         raise ValueError("record payload is missing record_id")
+    attachments = _parse_attachments(fields.get(_FIELD_ATTACHMENT))
 
     status_text = _clean_text(fields.get(_FIELD_STATUS))
     status: Status | str = Status.PENDING
@@ -128,7 +129,8 @@ def parse_record(payload: Mapping[str, Any]) -> KnowledgeRecord:
         id=record_id,
         title=_clean_text(fields.get(_FIELD_TITLE)),
         original_link=_clean_text(fields.get(_FIELD_LINK)),
-        attachment=_parse_attachment(fields.get(_FIELD_ATTACHMENT)),
+        attachment=attachments[0] if attachments else None,
+        attachments=attachments,
         text_excerpt=_clean_text(fields.get(_FIELD_EXCERPT)),
         source=_clean_text(fields.get(_FIELD_SOURCE)),
         note=_clean_text(fields.get(_FIELD_NOTE)),
@@ -477,7 +479,11 @@ def _extract_public_record_items(response: object) -> list[Mapping[str, Any]]:
 
 
 def _normalize_public_record_fields(fields: Mapping[str, Any]) -> dict[str, Any]:
-    normalized = dict(fields)
+    normalized = {
+        field_name: fields[field_name]
+        for field_name in _REQUIRED_PUBLIC_FIELDS
+        if field_name in fields
+    }
     for field_name in (_FIELD_STATUS, _FIELD_CONTENT_MODE):
         value = normalized.get(field_name)
         if isinstance(value, list) and len(value) == 1 and isinstance(value[0], str):
@@ -683,8 +689,16 @@ def _serialize_record_fields(record: KnowledgeRecord) -> dict[str, object]:
     fields[_FIELD_KEY_POINTS] = "\n".join(record.key_points_zh) if record.key_points_zh else None
     fields[_FIELD_TOPIC_TAGS] = "\n".join(record.topic_tags_zh) if record.topic_tags_zh else None
     fields[_FIELD_FOLLOW_UP] = "\n".join(record.follow_up_items_zh) if record.follow_up_items_zh else None
-    if record.attachment is not None and record.attachment.is_valid():
-        fields[_FIELD_ATTACHMENT] = [_serialize_attachment(record.attachment)]
+    attachment_refs = record.attachments or (
+        (record.attachment,) if record.attachment is not None else ()
+    )
+    serialized_attachments = [
+        _serialize_attachment(attachment)
+        for attachment in attachment_refs
+        if attachment.is_valid()
+    ]
+    if serialized_attachments:
+        fields[_FIELD_ATTACHMENT] = serialized_attachments
     return fields
 
 
@@ -717,10 +731,7 @@ def _serialize_attachment(ref: AttachmentRef) -> dict[str, object]:
     return payload
 
 
-def _parse_attachment(value: object) -> AttachmentRef | None:
-    item: object = value
-    if isinstance(value, list):
-        item = value[0] if value else None
+def _parse_attachment_item(item: object) -> AttachmentRef | None:
     if not isinstance(item, Mapping):
         return None
     attachment = AttachmentRef(
@@ -731,6 +742,17 @@ def _parse_attachment(value: object) -> AttachmentRef | None:
         size=_parse_int(item.get("size")),
     )
     return attachment if attachment.is_valid() else None
+
+
+def _parse_attachments(value: object) -> tuple[AttachmentRef, ...]:
+    if not isinstance(value, list):
+        return ()
+    attachments: list[AttachmentRef] = []
+    for item in value:
+        attachment = _parse_attachment_item(item)
+        if attachment is not None:
+            attachments.append(attachment)
+    return tuple(attachments)
 
 
 def _parse_string_list(value: object) -> tuple[str, ...]:

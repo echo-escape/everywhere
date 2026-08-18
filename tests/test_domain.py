@@ -51,12 +51,18 @@ def test_empty_record_raises_without_external_service_call(monkeypatch):
 
 def test_attachment_and_link_are_selected_as_references_not_full_text():
     attachment = AttachmentRef(name="scan.png", download_url="https://files.example/scan.png")
+    second_attachment = AttachmentRef(
+        name="second.png", download_url="https://files.example/second.png"
+    )
 
-    selected_attachment = select_input(KnowledgeRecord(id="rec_1", attachment=attachment))
+    selected_attachment = select_input(
+        KnowledgeRecord(id="rec_1", attachments=(attachment, second_attachment))
+    )
     selected_link = select_input(KnowledgeRecord(id="rec_2", original_link="  https://example.com  "))
 
     assert selected_attachment == SelectedInput(kind="attachment", value=attachment)
     assert selected_link == SelectedInput(kind="link", value="https://example.com")
+    assert KnowledgeRecord(id="rec_legacy", attachment=attachment).attachments == (attachment,)
 
 
 def test_status_values_match_prd_and_map_from_strings():

@@ -105,8 +105,15 @@ class KnowledgeRecord:
     topic_tags_zh: tuple[str, ...] = field(default_factory=tuple)
     follow_up_items_zh: tuple[str, ...] = field(default_factory=tuple)
     limitations_zh: str | None = None
+    attachments: tuple[AttachmentRef, ...] = field(default_factory=tuple)
 
     def __post_init__(self) -> None:
+        attachments = tuple(self.attachments)
+        if attachments and self.attachment is None:
+            object.__setattr__(self, "attachment", attachments[0])
+        elif not attachments and self.attachment is not None:
+            attachments = (self.attachment,)
+        object.__setattr__(self, "attachments", attachments)
         for field_name in ("key_points_zh", "topic_tags_zh", "follow_up_items_zh"):
             object.__setattr__(self, field_name, _freeze_strings(getattr(self, field_name)))
 
