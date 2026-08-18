@@ -1,0 +1,16 @@
+{
+  "name": "everywhere-public-knowledge-site",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "astro build",
+    "test": "node tests/build-site.mjs"
+  },
+  "dependencies": {
+    "astro": "^5.13.5"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.3",
+    "vercel": "58.4.4"
+  }
+}

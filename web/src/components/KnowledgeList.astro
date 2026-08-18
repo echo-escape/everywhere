@@ -1,0 +1,35 @@
+---
+import { formatDate, groupByMonth, type KnowledgeItem } from '../data';
+
+interface Props {
+  items: KnowledgeItem[];
+}
+
+const { items } = Astro.props;
+---
+<section class="timeline" aria-label="公开知识时间流">
+  {groupByMonth(items).map((group) => (
+    <section class="month-group" aria-labelledby={`month-${group.label}`}>
+      <h2 id={`month-${group.label}`}>{group.label}</h2>
+      <ol class="timeline-list">
+        {group.items.map((item) => (
+          <li class="timeline-entry">
+            <article class="knowledge-teaser">
+              <div class="entry-meta">
+                <time datetime={item.published_at}>{formatDate(item.published_at)}</time>
+                {item.source && <span class="source">来源：{item.source}</span>}
+              </div>
+              <h3><a href={`/notes/${item.slug}/`}>{item.title}</a></h3>
+              <p class="summary">{item.summary_zh}</p>
+              {item.topic_tags_zh.length > 0 && (
+                <ul class="tag-list" aria-label="主题标签">
+                  {item.topic_tags_zh.map((tag) => <li>{tag}</li>)}
+                </ul>
+              )}
+            </article>
+          </li>
+        ))}
+      </ol>
+    </section>
+  ))}
+</section>

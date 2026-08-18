@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="560" viewBox="0 0 1440 560" role="img" aria-labelledby="title desc">
+  <title id="title">Knowledge Worker processing flow</title>
+  <desc id="desc">A four-stage flow from Feishu Base collection through local extraction and DeepSeek analysis to structured results written back to Base.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto">
+      <path d="M0,0 L12,6 L0,12 Z" fill="#5f6f82"/>
+    </marker>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="130%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#17212b" flood-opacity="0.10"/>
+    </filter>
+  </defs>
+
+  <rect width="1440" height="560" fill="#f6f8fb"/>
+  <rect x="40" y="32" width="1360" height="496" rx="20" fill="#ffffff" stroke="#d9e1ea"/>
+
+  <text x="80" y="88" fill="#17212b" font-family="Inter, Noto Sans CJK SC, sans-serif" font-size="32" font-weight="700">Knowledge Worker</text>
+  <text x="80" y="122" fill="#5f6f82" font-family="Inter, Noto Sans CJK SC, sans-serif" font-size="18">从快速收集到可检索的结构化知识</text>
+
+  <line x1="350" y1="286" x2="390" y2="286" stroke="#5f6f82" stroke-width="3" marker-end="url(#arrow)"/>
+  <line x1="690" y1="286" x2="730" y2="286" stroke="#5f6f82" stroke-width="3" marker-end="url(#arrow)"/>
+  <line x1="1030" y1="286" x2="1070" y2="286" stroke="#5f6f82" stroke-width="3" marker-end="url(#arrow)"/>
+
+  <g filter="url(#shadow)">
+    <rect x="80" y="170" width="270" height="230" rx="14" fill="#eef5ff" stroke="#bfd5f2"/>
+    <circle cx="125" cy="220" r="24" fill="#3276c5"/>
+    <path d="M114 216h22M114 224h16" stroke="#fff" stroke-width="3" stroke-linecap="round"/>
+    <text x="165" y="220" fill="#173b63" font-family="Inter, Noto Sans CJK SC, sans-serif" font-size="23" font-weight="700">飞书 Base</text>
+    <text x="110" y="274" fill="#30475f" font-family="Inter, Noto Sans CJK SC, sans-serif" font-size="17">网页链接</text>
+    <text x="110" y="306" fill="#30475f" font-family="Inter, Noto Sans CJK SC, sans-serif" font-size="17">文本摘录 / 附件</text>
+    <text x="110" y="338" fill="#30475f" font-family="Inter, Noto Sans CJK SC, sans-serif" font-size="17">状态与任务队列</text>
+    <text x="110" y="372" fill="#5f6f82" font-family="Inter, Noto Sans CJK SC, sans-serif" font-size="15">低门槛收集，统一入口</text>
+  </g>
+
+  <g filter="url(#shadow)">
+    <rect x="420" y="170" width="270" height="230" rx="14" fill="#f1faf7" stroke="#b9e2d2"/>
+    <circle cx="465" cy="220" r="24" fill="#2b9272"/>
+    <path d="M453 221h24M465 209v24" stroke="#fff" stroke-width="3" stroke-linecap="round"/>
+    <text x="505" y="220" fill="#1f604e" font-family="Inter, Noto Sans CJK SC, sans-serif" font-size="23" font-weight="700">本地 Worker</text>
+    <text x="450" y="274" fill="#30475f" font-family="Inter, Noto Sans CJK SC, sans-serif" font-size="17">claim 与过期锁回收</text>
+    <text x="450" y="306" fill="#30475f" font-family="Inter, Noto Sans CJK SC, sans-serif" font-size="17">网页 / 文档 / OCR 提取</text>
+    <text x="450" y="338" fill="#30475f" font-family="Inter, Noto Sans CJK SC, sans-serif" font-size="17">规范化、哈希、分块</text>
+    <text x="450" y="372" fill="#5f6f82" font-family="Inter, Noto Sans CJK SC, sans-serif" font-size="15">一次批处理，完成后退出</text>
+  </g>
+
+  <g filter="url(#shadow)">
+    <rect x="760" y="170" width="270" height="230" rx="14" fill="#fff8ed" stroke="#f0d7a6"/>
+    <circle cx="805" cy="220" r="24" fill="#c17a21"/>
+    <path d="M794 211h22v18h-22zM799 207h12" fill="none" stroke="#fff" stroke-width="3" stroke-linejoin="round"/>
+    <text x="845" y="220" fill="#80511b" font-family="Inter, Noto Sans CJK SC, sans-serif" font-size="23" font-weight="700">DeepSeek</text>
+    <text x="790" y="274" fill="#30475f" font-family="Inter, Noto Sans CJK SC, sans-serif" font-size="17">中文摘要</text>
+    <text x="790" y="306" fill="#30475f" font-family="Inter, Noto Sans CJK SC, sans-serif" font-size="17">关键观点与主题标签</text>
+    <text x="790" y="338" fill="#30475f" font-family="Inter, Noto Sans CJK SC, sans-serif" font-size="17">后续研究与局限性</text>
+    <text x="790" y="372" fill="#5f6f82" font-family="Inter, Noto Sans CJK SC, sans-serif" font-size="15">严格五键 JSON 校验</text>
+  </g>
+
+  <g filter="url(#shadow)">
+    <rect x="1100" y="170" width="270" height="230" rx="14" fill="#f8f1ff" stroke="#d9c4f0"/>
+    <circle cx="1145" cy="220" r="24" fill="#7951a8"/>
+    <path d="M1133 218l9 9 16-18" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="1185" y="220" fill="#543778" font-family="Inter, Noto Sans CJK SC, sans-serif" font-size="23" font-weight="700">结果回写</text>
+    <text x="1130" y="274" fill="#30475f" font-family="Inter, Noto Sans CJK SC, sans-serif" font-size="17">Completed / AI skipped</text>
+    <text x="1130" y="306" fill="#30475f" font-family="Inter, Noto Sans CJK SC, sans-serif" font-size="17">内容哈希与分析版本</text>
+    <text x="1130" y="338" fill="#30475f" font-family="Inter, Noto Sans CJK SC, sans-serif" font-size="17">可检索的知识库字段</text>
+    <text x="1130" y="372" fill="#5f6f82" font-family="Inter, Noto Sans CJK SC, sans-serif" font-size="15">失败可重试，输入可补充</text>
+  </g>
+
+  <rect x="80" y="452" width="1290" height="42" rx="10" fill="#17212b"/>
+  <text x="105" y="479" fill="#ffffff" font-family="Inter, Noto Sans CJK SC, sans-serif" font-size="16" font-weight="600">可靠性边界</text>
+  <text x="260" y="479" fill="#d8e1eb" font-family="Inter, Noto Sans CJK SC, sans-serif" font-size="16">幂等键 · 状态机 · 过期锁回收 · 5m / 30m / 2h 重试 · 日志脱敏 · 临时文件清理</text>
+</svg>

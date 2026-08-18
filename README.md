@@ -1,288 +1,128 @@
 # Knowledge Worker
 
-个人知识收集 worker 的 Python 包和测试基础。Python 环境、依赖和测试统一由
-`uv` 管理；未来如果增加 Node.js 工具，统一使用 `pnpm`，本项目当前不需要
-Node.js 包。
+[![Python Version](https://img.shields.io/badge/python-3.11%2B-blue)](https://www.python.org/)
+[![Dependency Manager](https://img.shields.io/badge/uv-managed-violet)](https://github.com/astral-sh/uv)
+[![Test Suite](https://img.shields.io/badge/tests-241%20passed-green)](tests/)
 
-## 安装与测试
+Knowledge Worker 是一个面向个人知识收集的 Python worker：把飞书多维表格（Lark Base）作为低门槛收集入口，在 Linux 上按需批量处理网页、文本摘录、PDF、Office 文件和图片，再调用 DeepSeek 生成结构化中文结果并写回原表格。
 
-要求 Python 3.11 或更高版本。安装项目及默认开发依赖：
+![Knowledge Worker 处理流程](docs/assets/knowledge-worker-overview.svg)
+
+## 项目解决什么问题
+
+日常收集知识时，真正困难的往往不是“记下来”，而是让资料之后仍然可查、可读、可复用：
+
+- **信息来源碎片化**：链接、剪贴板摘录、PDF、Office 文档和截图分散在不同位置，格式也不统一。
+- **保存不等于消化**：只把资料放进表格容易形成“只存不看”的信息堆积，人工摘要、提炼观点和整理后续行动的成本很高。
+- **收集入口与处理流程脱节**：飞书表单适合快速提交，但不会自动完成下载、解析、内容规范化和 AI 结果回写。
+- **批量运行容易出现状态问题**：定时任务或重复启动可能造成重复处理、锁未释放、网络超时和模型限流，需要明确的状态机、幂等判断和重试策略。
+
+Knowledge Worker 将这些步骤串成一条可恢复的处理流水线：飞书负责收集和检索，本地 worker 负责处理，DeepSeek 只负责对已提取的文本做结构化理解。
+
+## 一次运行会发生什么
+
+1. 从 Base 读取 `Pending` 或已到重试时间的记录。
+2. 以运行 ID 和锁定时间 claim 记录，避免多个 worker 同时处理同一条资料。
+3. 按“文本摘录 → 有效附件 → 原始链接”的优先级选择输入，并提取可分析文本。
+4. 规范化空白、计算内容哈希，必要时将长文本分块。
+5. 调用 DeepSeek，严格校验五个结果字段：摘要、关键观点、主题标签、后续研究和局限性说明。
+6. 将结果、内容元数据和最终状态写回 Base，并清理本地临时文件。
+7. 遇到暂时性错误时按 `5 分钟 / 30 分钟 / 2 小时` 退避；无法处理的输入进入 `Needs input` 或 `Failed`。
+
+关闭 `允许 AI 分析` 时，worker 仍可完成提取和自动标题，但会进入 `AI skipped`，不会调用 DeepSeek。
+
+## 能力范围
+
+| 输入 | 处理方式 | 主要结果 |
+| --- | --- | --- |
+| 网页链接 | 下载 HTML，提取标题和正文 | 标题、摘要、观点、标签 |
+| 文本摘录 | 直接规范化和分析 | 内容哈希、结构化分析 |
+| PDF / DOCX / XLSX | 下载附件并使用可选解析器提取文本 | 内容类型、字符数、结构化分析 |
+| 图片 / 截图 | 下载附件并调用 Tesseract OCR | OCR 文本、结构化分析 |
+
+## 技术设计
+
+- **Python `>=3.11` + `uv`**：统一管理环境、锁文件、可选文档/OCR 依赖和测试。
+- **Ports & Adapters**：领域模型和处理器不依赖飞书或 DeepSeek，外部服务通过 repository/model 协议接入，测试可以使用 fake adapter。
+- **可靠性边界**：状态机、过期锁回收、结构化幂等键、指数退避和临时文件清理都在处理器边界内完成。
+- **安全边界**：密钥只通过环境变量传给 `lark-cli` 和 DeepSeek；日志使用统一脱敏逻辑，不记录完整原文。
+
+核心实现位于 `src/knowledge_worker/`：
+
+| 模块 | 职责 |
+| --- | --- |
+| `domain.py` | 记录、状态、输入选择、锁和幂等契约 |
+| `processor.py` | 单条记录状态机和结果写回编排 |
+| `extractors.py` / `content.py` | 内容提取、规范化、哈希和分块 |
+| `lark_cli.py` | 飞书 Base 的读取、claim、更新和附件下载适配器 |
+| `deepseek.py` | DeepSeek 请求和严格五键 JSON 校验 |
+
+## 快速开始
+
+要求 Python 3.11 或更高版本，并准备好本机已授权的 `lark-cli`。
 
 ```bash
-uv sync
-```
-
-运行测试：
-
-```bash
-uv run pytest
-```
-
-可选解析依赖可以按需安装：
-
-```bash
-uv sync --extra documents
-uv sync --extra ocr
-```
-
-先复制配置模板，再编辑本地 `.env` 文件；不要直接修改 `.env.example`：
-
-```bash
+uv sync --all-extras
 cp .env.example .env
-# 编辑 .env，不要直接修改 .env.example
+# 编辑 .env，填入 Lark 和 DeepSeek 配置
 ```
 
-单次运行处理一批到期记录并退出。真实环境需要先配置 `.env` 中的
-`LARK_APP_ID`、`LARK_APP_TOKEN`、`LARK_TABLE_ID` 和 `DEEPSEEK_API_KEY`：
+先执行只读预览，不会 claim、调用模型或写回 Base：
 
 ```bash
-uv run python -m knowledge_worker.cli --once
-# 或：
-uv run knowledge-worker --once
+set -a
+source .env
+set +a
+uv run knowledge-worker --once --dry-run
 ```
 
-限制批次大小：
+确认配置和待处理记录无误后，执行一批真实任务：
 
 ```bash
-uv run python -m knowledge_worker.cli --once --batch-limit 10
+set -a
+source .env
+set +a
+./scripts/knowledge-worker-once.sh --batch-limit 10
 ```
 
-只读取并统计到期批次，不 claim、不调用模型、不写回 Base：
+V1.1 可选公开知识站默认关闭。设置 `SITE_PUBLISH_ENABLED=true`、`SITE_PUBLIC_URL` 和 Vercel 凭据后，正常 `--once` 会在批处理成功后发布 `Completed` 且 `公开展示=true` 的记录；也可以单独运行：
 
 ```bash
-uv run python -m knowledge_worker.cli --once --dry-run
+uv run knowledge-worker --publish-site --dry-run  # 只读过滤与校验
+uv run knowledge-worker --publish-site            # 构建并部署
+uv run knowledge-worker --once --skip-publish      # 只处理队列
 ```
 
-也可以使用仓库内的可执行包装脚本；它会从脚本位置定位仓库根目录，并把额外
-参数传给 CLI：
+公开导出使用字段白名单，构建后会扫描 `web/dist/`；发布失败保留最近一次成功状态。站点本地回归测试使用 `pnpm`：
 
 ```bash
-./scripts/knowledge-worker-once.sh
-./scripts/knowledge-worker-once.sh --dry-run --batch-limit 10
+pnpm --dir web test
 ```
 
-查看入口帮助和版本：
+本地回归测试：
 
 ```bash
-uv run python -m knowledge_worker.cli --help
-uv run python -m knowledge_worker.cli --version
+uv run pytest -q
 ```
 
-## Lark CLI 适配器（Task 7）
+## 文档
 
-当前仓库新增了一个临时的 `LarkCliRepository` 适配器，负责把 Base 记录映射到
-`KnowledgeRecord`，并把队列字段写回飞书；`--once` 负责调用它和 processor 完成
-单次批处理。适配器仍是 provisional，生产使用前要用本机 `lark-cli --help` 核对
-命令和权限。
+- [操作手册与架构说明书](docs/OPERATIONS_MANUAL.md)：完整配置、Base 字段、DeepSeek、部署、运维和故障排查。
+- [产品工作流与 PRD](docs/superpowers/specs/2026-08-17-个人知识收集-工作流与PRD.md)：产品目标、输入规则和状态设计。
+- [Codex Handoff](docs/CODEX_HANDOFF.md)：当前实现状态、已知限制和后续验证事项。
 
-适配器使用的敏感环境变量是这两个；另外还需要显式提供非敏感的
-`LARK_APP_ID`：
+## 当前边界
 
-- `LARK_APP_TOKEN`：Base app token。只通过环境变量注入给 `lark-cli`，不会作为命令行参数传递。
-- `LARK_TABLE_ID`：目标数据表 ID。
+- 飞书 Base / Drive 的实际 API 能力依赖本机 `lark-cli` 版本和授权范围；适配器保留 provisional 属性。
+- 真实外部链路已经用文本摘录完成过单批验证，但生产环境仍应先用 `--dry-run`，再逐步扩大 `--batch-limit`。
+- PDF、Office 和 OCR 解析依赖需要通过 `uv sync --all-extras` 安装；图片 OCR 还需要系统中的 `tesseract` 可执行文件。
+- 项目只做个人知识收集与批处理，不提供实时抓取、绕过登录、向量检索或多用户协作。
 
-构造适配器时还必须显式提供非敏感的 `app_id` 配置；它是 API 路径中的应用标识，
-不能从 `LARK_APP_TOKEN` 推导或替代。调用方应在进程环境中设置 `LARK_APP_TOKEN`，
-由 runner 将其传给子进程；不要把 token 写入路径、payload、日志或错误信息。
+## 安全提示
 
-`lark-cli` 本身可能还需要你先完成自己的本地登录或其他认证配置；这属于
-`lark-cli` 运行前提，不由本仓库注入。
-
-已安装 `lark-cli` 的顶层帮助目前只明确展示了通用形式：
+不要提交 `.env`，也不要把 `LARK_APP_TOKEN`、`DEEPSEEK_API_KEY` 或完整摘录写入日志。提交前请检查：
 
 ```bash
-lark-cli api GET /path [--params <json>] [--data <json>]
-```
-
-它没有声明 stdin JSON 协议，所以当前适配器把下面这组命令映射当作“已记录的临时契约”：
-
-- 拉取待处理记录：
-
-  ```bash
-  lark-cli api GET /open-apis/bitable/v1/apps/app_xxx/tables/tbl_xxx/records --params '{"page_size":20}'
-  ```
-
-- 更新或 claim 单条记录：
-
-  ```bash
-  lark-cli api PATCH /open-apis/bitable/v1/apps/app_xxx/tables/tbl_xxx/records/rec_xxx --data '{"fields":{"状态":"Processing","运行 ID":"run_1","锁定时间":"2026-08-17T12:00:00Z"}}'
-  ```
-
-  其中 `app_xxx` 是显式配置的非敏感 `app_id`，`tbl_xxx` 是目标表 ID；这些路径
-  不包含 `LARK_APP_TOKEN`。
-
-- 下载附件（优先使用 `file_token`，否则退回记录里的 `download_url` 路径）：
-
-  ```bash
-  lark-cli api GET /open-apis/drive/v1/medias/file_tok_xxx/download
-  ```
-
-在生产使用前，请先用本机的 `lark-cli --help` / `lark-cli api --help` 再核对一次命令和参数形态；当前实现只是把已知帮助输出与任务要求隔离在一个可替换的适配层里，不应宣称为生产就绪。
-
-适配器目前约定并防御性解析以下 JSON 形状：
-
-- 列表响应：
-
-  ```json
-  {
-    "items": [
-      {
-        "record_id": "rec_1",
-        "fields": {
-          "资料标题": "Sample",
-          "状态": "Pending",
-          "文本摘录": "copy"
-        }
-      }
-    ]
-  }
-  ```
-
-  也接受 `{"data":{"items":[...]}}` 或 `{"data":{"records":[...]}}`。
-
-- 单条更新响应：
-
-  ```json
-  {
-    "record": {
-      "record_id": "rec_1",
-      "fields": {
-        "状态": "Processing"
-      }
-    }
-  }
-  ```
-
-  也接受 `{"data":{"record":{...}}}`。
-
-- 附件下载响应：
-
-  ```json
-  {
-    "content": "base64-encoded-bytes"
-  }
-  ```
-
-  也接受 `{"data":{"content":"..."}}`。
-
-`parse_record()` 读取的单条记录 JSON 至少应包含：
-
-```json
-{
-  "record_id": "rec_1",
-  "fields": {
-    "资料标题": "Sample",
-    "原始链接": "https://example.com",
-    "附件": [
-      {
-        "name": "notes.pdf",
-        "url": "https://files.example/notes.pdf",
-        "type": "application/pdf",
-        "file_token": "file_tok_1",
-        "size": 1234
-      }
-    ],
-    "文本摘录": "copy",
-    "来源": "Web",
-    "备注": "note",
-    "允许 AI 分析": true,
-    "收集时间": "2026-08-17T10:00:00Z",
-    "状态": "Pending",
-    "重试次数": 0,
-    "下次重试时间": "2026-08-17T10:05:00Z",
-    "运行 ID": "run_1",
-    "锁定时间": "2026-08-17T10:06:00Z",
-    "错误信息": "bounded redacted message",
-    "内容哈希": "sha256:...",
-    "内容类型": "text/html",
-    "提取字符数": 1200,
-    "分析时间": "2026-08-17T10:07:00Z",
-    "分析结构版本": "v1",
-    "中文摘要": "摘要",
-    "关键观点": ["观点 1"],
-    "主题标签": ["标签 1"],
-    "待办/后续研究": ["跟进 1"],
-    "局限性说明": "局限"
-  }
-}
-```
-
-解析逻辑是防御性的：未知状态会保留原始字符串；坏时间、坏整数、坏列表和无效附件会被安全忽略；适配器不会主动记录原始 payload、token 或全文内容。
-
-## 配置与安全
-
-不要把真实密钥提交到仓库，也不要在日志中输出 `LARK_APP_TOKEN`、
-`DEEPSEEK_API_KEY` 或完整原文。密钥只应通过本地环境变量或操作系统密钥链提供。
-
-## Base 字段与队列规则
-
-主表建议使用以下字段名，字段名需与适配器映射保持一致：
-
-| 分组 | 字段名 |
-| --- | --- |
-| 标识 | 资料标题 |
-| 输入 | 原始链接、附件、文本摘录、来源、备注 |
-| 同意 | 允许 AI 分析 |
-| 系统 | 收集时间 |
-| 队列 | 状态、重试次数、下次重试时间、运行 ID、锁定时间、错误信息 |
-| 提取 | 内容哈希、内容类型、提取字符数 |
-| 结果 | 中文摘要、关键观点、主题标签、待办/后续研究、分析时间、分析结构版本 |
-
-表单提交时，`原始链接`、`附件`、`文本摘录` 至少填写一项；`资料标题` 由
-worker 根据来源生成，不要求用户填写。
-
-状态值固定为：
-
-| 状态 | 含义 |
-| --- | --- |
-| `Pending` | 新记录或人工重新入队，等待处理 |
-| `Processing` | 已被某次运行 claim，正在处理 |
-| `Retry waiting` | 临时错误，等待 `下次重试时间` 到期 |
-| `Completed` | 已完成提取和 AI 分析 |
-| `AI skipped` | 已完成提取，但关闭了 AI 分析 |
-| `Needs input` | 缺少输入、输入为空或类型不支持，需要人工补充 |
-| `Failed` | 永久错误，或重试次数达到上限 |
-
-输入选择优先级是：非空 `文本摘录`，其次是有效 `附件`，最后是非空
-`原始链接`。因此三项同时存在时不会访问附件或链接；三项都为空会直接进入
-`Needs input`，不会调用外部服务。
-
-人工修复记录后可重新入队：补全至少一个输入，将 `状态` 改回 `Pending`，并清空
-`错误信息`、`下次重试时间`、`运行 ID` 和 `锁定时间`。worker 会重新计算内容哈希；
-同一记录、内容哈希和分析结构版本都未变化且已经 `Completed` 时会跳过重复分析。
-
-如果进程在 `Processing` 状态中退出，下一次运行会在锁定时间超过
-`WORKER_STALE_LOCK_MINUTES`（默认 30 分钟）后回收过期锁并重新处理；活动锁不会被
-抢占。`Retry waiting` 只会在 `下次重试时间` 到期后进入批次。
-
-## 可选依赖与自动运行
-
-PDF、DOCX、XLSX 解析依赖：
-
-```bash
-uv sync --extra documents
-```
-
-图片 OCR 还需要 Python 的 Pillow/pytesseract 和系统中的 Tesseract：
-
-```bash
-uv sync --extra ocr
-```
-
-仓库提供了不含密钥的 systemd oneshot 示例：
-`systemd/knowledge-worker.service.example`。复制到用户 service 目录后，确认
-`EnvironmentFile` 指向用户拥有的 `.env`，再按需要手动启动或由外部 timer 调用：
-
-```bash
-systemctl --user daemon-reload
-systemctl --user start knowledge-worker.service
-```
-
-## Fake adapter 冒烟测试
-
-集成测试使用内存 fake repository、fake model 和固定时钟，不访问真实网络，覆盖文本
-输入完成、关闭 AI、缺少输入、可重试错误、永久错误和 dry-run 不变更：
-
-```bash
-uv run pytest tests/integration/test_end_to_end.py -q
+git diff --check
+git status --short
 ```

@@ -1,0 +1,32 @@
+---
+import KnowledgeList from '../components/KnowledgeList.astro';
+import Pagination from '../components/Pagination.astro';
+import BaseLayout from '../layouts/BaseLayout.astro';
+import { loadSnapshot, pageCount, pageItems } from '../data';
+
+const snapshot = loadSnapshot();
+const currentPage = 1;
+const totalPages = pageCount(snapshot.items);
+const items = pageItems(snapshot.items, currentPage);
+---
+<BaseLayout title="Everywhere · 公开知识">
+  <main class="content-column">
+    <section class="intro" aria-labelledby="page-title">
+      <p class="eyebrow">KNOWLEDGE / PUBLIC</p>
+      <h1 id="page-title">正在整理的知识，按时间留下痕迹。</h1>
+      <p>这里记录值得回看的摘要、观点与下一步问题。</p>
+    </section>
+
+    {snapshot.items.length === 0 ? (
+      <section class="empty-state" aria-live="polite">
+        <h2>时间流还很安静</h2>
+        <p>暂时没有公开的知识记录。</p>
+      </section>
+    ) : (
+      <>
+        <KnowledgeList items={items} />
+        <Pagination currentPage={currentPage} totalPages={totalPages} />
+      </>
+    )}
+  </main>
+</BaseLayout>

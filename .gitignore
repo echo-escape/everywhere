@@ -6,3 +6,6 @@ __pycache__/
 .tmp/
 dist/
 *.egg-info/
+web/node_modules/
+web/.astro/
+web/dist/

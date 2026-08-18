@@ -6,17 +6,44 @@
 
 ## 当前状态
 
-任务 1 至任务 10 已完成并经过当前环境验证；当前实现已包含单次运行 CLI、fake adapter 集成测试、启动脚本和 systemd 示例。
+任务 1 至任务 10 已完成并经过当前环境验证；当前实现已包含单次运行 CLI、fake adapter 集成测试、启动脚本和 systemd 示例，V1.1 公开站实现见下方更新。
 
-当前工作区已初始化 Git，当前分支为 `codex/knowledge-capture-v1`，尚未创建提交。初始化前 `git status` 和 `git diff` 均因缺少 `.git` 报错；初始化后所有项目文件首次显示为未跟踪，`git diff` 在没有已跟踪文件时为空。`.superpowers/` 是技能运行产生的临时目录，已加入 `.gitignore`。
+当前工作区已初始化 Git，当前分支为 `codex/knowledge-capture-v1`，当前 HEAD 为 `27a6dd5`；V1.1 实现和文档仍有未提交工作区变更。仓库没有 `main` 引用，因此未创建工作树。`.superpowers/` 是技能运行产生的临时目录，已加入 `.gitignore`。
+
+## V1.1 公开知识站实现更新（2026-08-18）
+
+用户已批准进入实现。当前没有 `main` 引用，因此未创建工作树；实现均在当前分支完成，并保留用户已有的工作区变更。
+
+已实现：
+
+- `public_site.py`：只读公开源协议、真实字段结构校验、`状态=Completed` 且 `公开展示 is True` 过滤、字段白名单、UTC 时间、稳定 slug、碰撞检测、URL 校验和不含 `generated_at` 的确定性内容哈希。
+- `lark_cli.py`：通过 typed `+field-list` / `+record-list` 只读命令读取公开 schema 与分页记录；`LARK_APP_TOKEN` 只进入子进程环境，不进入 argv。
+- 已针对当前 lark-cli 的真实 `+record-list --format json` 矩阵响应补充解码：`data.fields` + `data.record_id_list` + `data.data`，并将单选 `状态=["Completed"]` 归一化为 `Completed`。
+- `site_publisher.py`：快照临时文件、Astro 构建、构建产物隐私/字段扫描、Vercel 部署、原子成功状态保存、未变化跳过和失败保留旧状态。
+- 构建环境会剔除常见凭据变量；Vercel CLI `58.4.4` 已锁定在 `web/package.json` / `pnpm-lock.yaml`；`SITE_PUBLIC_URL` 会注入构建并生成 canonical URL。
+- `cli.py` / `config.py`：`--publish-site`、`--skip-publish`、发布摘要、退出码 1/2、发布配置和 dry-run 语义；发布默认关闭。
+- `web/`：Astro 静态站、首页月份时间流、分页、详情页、404、响应式样式和 fixture 构建测试。
+
+主工作区已补充 `tests/integration/test_public_publish.py`，覆盖公开过滤、成功部署、dry-run、失败构建保留旧状态和 token 环境隔离；Lark 异常响应、真实矩阵响应、发布告警摘要和项目锁定 CLI 也有回归测试。
+
+## 真实 Base 演练结果（2026-08-18）
+
+- 用户身份认证有效，目标 Base/表可读写；真实表原先缺少 `公开展示`。
+- 首次按 PRD 请求创建 `checkbox + default_value=true` 时，dry-run 通过但真实 API 返回 `800010701: Unrecognized key(s) in object: default_value`。
+- 已创建不带默认值的 `公开展示` checkbox 字段；读回确认字段存在，但平台没有返回默认值。现有两条记录的公开值均为 `null`，未擅自勾选任何真实内容。
+- 正常执行 `knowledge-worker --once`：空白记录正确写回 `Needs input`，错误为 `record has no excerpt, attachment, or link`；已完成记录未被修改。
+- `--publish-site --dry-run` 成功读取真实 schema/记录，结果为 `public_records=0`、`changed=true`、`status=dry_run`。
+- 真实 `--publish-site` 安全停止于配置校验：当前 `.env` 没有 `VERCEL_TOKEN`，退出码 1，未构建、未部署。
+
+因此当前真实阻塞是：飞书 Base API/CLI 无法为 checkbox 设置默认 true；需要在飞书 UI 或其他受支持的 Base 配置路径中确认新记录默认勾选，或者调整产品规则为“新记录默认不公开、用户显式勾选”。Vercel token、项目和域名也尚未提供，真实生产部署未执行。
 
 当前环境：
 
 - `uv 0.11.32`
 - `pnpm 11.3.0`
 - 当前运行 Python 为 3.14；项目要求为 Python `>=3.11`
-- 未创建 Node.js 工程，也没有 `package.json`
-- 没有创建 Git worktree，也没有提交
+- 已创建 `web/` Astro 工程，使用 `pnpm` 管理前端依赖和 fixture 构建测试
+- 没有创建 Git worktree；V1.1 当前工作区变更尚未提交
 - 当前存在由测试/编译生成的 `.pytest_cache/`、`src/knowledge_worker/__pycache__/` 和 `tests/__pycache__/`；这些目录已被 `.gitignore` 忽略，不属于功能源码。
 
 ## PRD 对照
@@ -72,7 +99,7 @@
 - Unicode、CRLF 和所有字符不丢失
 - 非法 `max_chars` 拒绝
 
-任务 5 至任务 8 均经过实现代理、任务级审查和必要的修复复审；后续新派发代理统一使用 `gpt-5.6-luna`。
+任务 5 至任务 8 均经过实现代理、任务级审查和必要的修复复审；用户明确要求子智能体不要使用急速模式，后续如需派发只使用正常速度模型并在主工作区独立复核。
 
 ## 已修改或创建的文件
 
@@ -82,7 +109,8 @@
 - `uv.lock`：由 `uv` 生成的依赖锁文件。
 - `.env.example`：Lark、DeepSeek、批处理、锁和临时目录配置占位符。
 - `.gitignore`：忽略 `.env`、`.venv`、缓存、临时目录、构建产物和 egg-info。
-- `README.md`：安装、测试、安全说明、Base 字段、队列规则、CLI 和运维说明。
+- `README.md`：安装、测试、安全说明、Base 字段、队列规则、CLI、公开站和运维说明。
+- `.env.example`：新增公开站开关、站点 URL、状态目录和 Vercel 配置占位符。
 
 ### 源码
 
@@ -97,7 +125,10 @@
 - `src/knowledge_worker/extractors.py`：文本/HTML/可选文档/OCR 提取与清理路径。
 - `src/knowledge_worker/ports.py`：repository、model、clock 和 claim 边界协议。
 - `src/knowledge_worker/deepseek.py`：严格分析结果校验和 DeepSeek 客户端。
-- `src/knowledge_worker/lark_cli.py`：provisional lark-cli repository 适配器，包含候选状态分页和 stale-lock 候选读取。
+- `src/knowledge_worker/lark_cli.py`：provisional lark-cli repository 适配器，包含候选状态分页、stale-lock 候选读取和公开只读分页读取。
+- `src/knowledge_worker/public_site.py`：公开快照合同和导出器。
+- `src/knowledge_worker/site_publisher.py`：构建、隐私扫描、部署和成功状态。
+- `web/`：Astro 静态站和 fixture 构建测试。
 - `src/knowledge_worker/processor.py`：单记录状态机和结果写回流程。
 
 ### 测试
@@ -110,6 +141,7 @@
 - `tests/test_extractors.py`、`tests/test_deepseek.py`、`tests/test_lark_cli.py`、`tests/test_processor.py`：任务 5 至任务 8 的定向测试。
 - `tests/test_cli.py`：任务 9 的批处理、dry-run、摘要和退出行为测试。
 - `tests/integration/test_end_to_end.py`：任务 10 的 fake adapter 离线端到端测试。
+- `tests/integration/test_public_publish.py`：公开过滤、构建/部署、dry-run、失败保留旧状态和密钥环境隔离。
 - `scripts/knowledge-worker-once.sh`：仓库根目录定位和单次 CLI 包装脚本。
 - `systemd/knowledge-worker.service.example`：不含密钥的 oneshot 服务示例。
 
@@ -125,12 +157,14 @@
 
 ### 已通过
 
-任务 10 和 stale-lock/pagination 修复后的最终验证结果：
+V1 原任务 10 和 stale-lock/pagination 修复后的历史验证结果：
 
 ```text
 uv run pytest -q
 240 passed
 ```
+
+V1.1 当前实现的最终 Python 全套结果为 `305 passed`；前端 fixture 测试和带 fixture 的 Astro build 均通过，真实 Base 读写演练已完成。真实 Vercel 外部验收仍是后续阶段。
 
 任务 3 最终定向结果为：
 
@@ -184,7 +218,7 @@ git diff --check
 
 ## 重要决策
 
-- Python 包和测试统一使用 `uv`；没有 Node 依赖。未来若增加 Node 工具，使用 `pnpm`。
+- Python 包和测试统一使用 `uv`；站点工程和前端测试统一使用 `pnpm`。
 - 任务按子代理串行执行，每个任务经过实现、规格审查和代码质量审查；任务 5 起按该流程继续。
 - 当前目录已初始化 Git，工作分支为 `codex/knowledge-capture-v1`，基线提交和后续任务提交由本次执行维护。
 - `require_lark` 与 `require_ai` 是独立配置开关；调用方可只测试模型配置，也可同时要求两类凭据。

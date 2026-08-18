@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from knowledge_worker.config import WorkerConfig
+from knowledge_worker.config import ConfigurationError, WorkerConfig
 from knowledge_worker.errors import RetryableProcessingError
 from knowledge_worker.logging_utils import redact_message
 from knowledge_worker.retry import retry_delay_seconds
@@ -21,6 +21,12 @@ CONFIG_ENV_VARS = (
     "WORKER_ANALYSIS_SCHEMA_VERSION",
     "WORKER_TEMP_DIR",
     "WORKER_REQUEST_TIMEOUT_SECONDS",
+    "SITE_PUBLISH_ENABLED",
+    "SITE_PUBLIC_URL",
+    "SITE_STATE_DIR",
+    "VERCEL_TOKEN",
+    "VERCEL_ORG_ID",
+    "VERCEL_PROJECT_ID",
 )
 
 
@@ -54,6 +60,66 @@ def test_config_does_not_require_external_credentials_by_default(
     assert config.lark_app_token == ""
     assert config.lark_table_id == ""
     assert config.deepseek_api_key == ""
+
+
+def test_site_publishing_defaults_to_disabled_without_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clear_config_env(monkeypatch)
+    monkeypatch.setenv("XDG_STATE_HOME", "/tmp/knowledge-worker-state")
+
+    config = WorkerConfig.from_env()
+
+    assert config.site_publish_enabled is False
+    assert config.site_public_url == ""
+    assert config.site_state_dir == "/tmp/knowledge-worker-state/knowledge-worker/site"
+    assert config.vercel_token == ""
+    assert config.vercel_org_id == ""
+    assert config.vercel_project_id == ""
+
+
+def test_publish_validation_requires_only_values_needed_for_real_enabled_deploy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clear_config_env(monkeypatch)
+    monkeypatch.setenv("SITE_PUBLISH_ENABLED", "true")
+    monkeypatch.setenv("SITE_PUBLIC_URL", "https://everywhere.example")
+
+    config = WorkerConfig.from_env()
+
+    config.validate_for_publish(dry_run=True)
+    with pytest.raises(ConfigurationError, match="VERCEL_TOKEN"):
+        config.validate_for_publish()
+
+
+def test_publish_validation_requires_public_url_when_enabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clear_config_env(monkeypatch)
+    monkeypatch.setenv("SITE_PUBLISH_ENABLED", "true")
+
+    with pytest.raises(ConfigurationError, match="SITE_PUBLIC_URL"):
+        WorkerConfig.from_env().validate_for_publish(dry_run=True)
+
+
+@pytest.mark.parametrize("value", ["true", "TRUE", "1", "false", "FALSE", "0"])
+def test_site_publish_enabled_accepts_explicit_boolean_environment_values(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    clear_config_env(monkeypatch)
+    monkeypatch.setenv("SITE_PUBLISH_ENABLED", value)
+
+    assert WorkerConfig.from_env().site_publish_enabled is (value.casefold() in {"true", "1"})
+
+
+def test_site_publish_enabled_rejects_ambiguous_environment_value(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clear_config_env(monkeypatch)
+    monkeypatch.setenv("SITE_PUBLISH_ENABLED", "yes")
+
+    with pytest.raises(ConfigurationError, match="SITE_PUBLISH_ENABLED"):
+        WorkerConfig.from_env()
 
 
 @pytest.mark.parametrize(
@@ -183,6 +249,11 @@ def test_direct_config_construction_rejects_invalid_numeric_types(
         "deepseek_base_url",
         "analysis_schema_version",
         "temp_dir",
+        "site_public_url",
+        "site_state_dir",
+        "vercel_token",
+        "vercel_org_id",
+        "vercel_project_id",
     ],
 )
 @pytest.mark.parametrize("value", [True, 1, 1.5])

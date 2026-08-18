@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import datetime
-from typing import Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from .domain import AnalysisResult, KnowledgeRecord
+
+if TYPE_CHECKING:
+    from .public_site import PublicSourceRecord
 
 
 @runtime_checkable
@@ -23,6 +26,17 @@ class KnowledgeRepository(Protocol):
 
     def save_record(self, record: KnowledgeRecord) -> None:
         """Persist a record state transition."""
+
+
+@runtime_checkable
+class PublicKnowledgeSource(Protocol):
+    """Read-only boundary for records eligible for public export."""
+
+    def public_field_names(self) -> Sequence[str]:
+        """Return the current Base field schema needed by the public exporter."""
+
+    def iter_public_source_records(self) -> Iterable[PublicSourceRecord]:
+        """Yield all source records without claiming or updating any record."""
 
 
 @runtime_checkable

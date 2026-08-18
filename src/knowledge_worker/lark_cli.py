@@ -6,7 +6,7 @@ import base64
 import json
 import os
 import subprocess
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -14,6 +14,7 @@ from urllib.parse import urlsplit
 
 from .domain import AttachmentRef, KnowledgeRecord, Status, is_due
 from .errors import PermanentProcessingError, RetryableProcessingError
+from .public_site import PublicSourceRecord
 
 _FIELD_TITLE = "资料标题"
 _FIELD_LINK = "原始链接"
@@ -172,6 +173,63 @@ class LarkCliRepository:
         ]
         return sorted(eligible, key=_captured_at_sort_key)
 
+    def public_field_names(self) -> Sequence[str]:
+        """Read the actual table schema through lark-cli's typed read command."""
+        response = self._invoke_typed_base(
+            "+field-list",
+            "--format",
+            "json",
+            "--limit",
+            "100",
+        )
+        return tuple(_extract_field_names(response))
+
+    def iter_public_source_records(
+        self, page_size: int = 100
+    ) -> Iterator[PublicSourceRecord]:
+        """Yield every raw Base record for the strict public exporter.
+
+        This method deliberately preserves field values as returned by Base.  In
+        particular, checkbox values are not coerced: the exporter requires an
+        exact boolean ``True`` before publishing a record.
+        """
+        if not 1 <= page_size <= 200:
+            raise ValueError("page_size must be between 1 and 200")
+
+        offset = 0
+        seen_offsets: set[int] = set()
+        while offset not in seen_offsets:
+            seen_offsets.add(offset)
+            response = self._invoke_typed_base(
+                "+record-list",
+                "--format",
+                "json",
+                "--limit",
+                str(page_size),
+                "--offset",
+                str(offset),
+            )
+            page_records = _extract_public_record_items(response)
+            for item in page_records:
+                record_id = _extract_public_record_id(item)
+                fields = item.get("fields")
+                if record_id is None or not isinstance(fields, Mapping):
+                    raise RetryableProcessingError(
+                        "lark-cli public record response has an invalid record shape"
+                    )
+                yield PublicSourceRecord(
+                    record_id=record_id,
+                    fields=_normalize_public_record_fields(fields),
+                )
+
+            if not _has_more_pages(response):
+                break
+            if not page_records:
+                raise RetryableProcessingError(
+                    "lark-cli public record response has_more without records"
+                )
+            offset += len(page_records)
+
     def save_record(self, record: KnowledgeRecord) -> None:
         self.update(record.id, _serialize_record_fields(record))
 
@@ -274,6 +332,21 @@ class LarkCliRepository:
         except Exception as exc:
             raise self._classify_cli_failure(exc) from None
 
+    def _invoke_typed_base(self, operation: str, *arguments: str) -> object:
+        args = [
+            "base",
+            operation,
+            "--base-token",
+            self._app_id,
+            "--table-id",
+            self._table_id,
+            *arguments,
+        ]
+        try:
+            return self._runner(args, {"LARK_APP_TOKEN": self._app_token}, None)
+        except Exception as exc:
+            raise self._classify_cli_failure(exc) from None
+
     def _build_command(
         self,
         method: str,
@@ -302,6 +375,96 @@ def _extract_items(response: object) -> list[Mapping[str, Any]]:
             if isinstance(data.get("records"), list):
                 return [item for item in data["records"] if isinstance(item, Mapping)]
     return []
+
+
+def _extract_field_names(response: object) -> list[str]:
+    candidates: list[Mapping[str, Any]] = []
+    if isinstance(response, Mapping):
+        candidates.append(response)
+        data = response.get("data")
+        if isinstance(data, Mapping):
+            candidates.append(data)
+
+    names: list[str] = []
+    for candidate in candidates:
+        for key in ("items", "fields"):
+            values = candidate.get(key)
+            if not isinstance(values, list):
+                continue
+            for field in values:
+                if not isinstance(field, Mapping):
+                    continue
+                for name_key in ("field_name", "fieldName", "name"):
+                    name = _clean_text(field.get(name_key))
+                    if name is not None:
+                        names.append(name)
+                        break
+    return names
+
+
+def _extract_public_record_items(response: object) -> list[Mapping[str, Any]]:
+    if not isinstance(response, Mapping):
+        raise RetryableProcessingError(
+            "lark-cli public record response has an invalid public record response shape"
+        )
+    for candidate in (response, response.get("data")):
+        if not isinstance(candidate, Mapping):
+            continue
+        matrix_fields = candidate.get("fields")
+        matrix_ids = candidate.get("record_id_list")
+        matrix_rows = candidate.get("data")
+        if (
+            isinstance(matrix_fields, list)
+            and all(isinstance(name, str) for name in matrix_fields)
+            and isinstance(matrix_ids, list)
+            and all(isinstance(record_id, str) for record_id in matrix_ids)
+            and isinstance(matrix_rows, list)
+        ):
+            if len(matrix_ids) != len(matrix_rows):
+                raise RetryableProcessingError(
+                    "lark-cli public record response has mismatched matrix lengths"
+                )
+            records: list[Mapping[str, Any]] = []
+            for record_id, row in zip(matrix_ids, matrix_rows):
+                if not isinstance(row, list) or len(row) != len(matrix_fields):
+                    raise RetryableProcessingError(
+                        "lark-cli public record response has an invalid matrix row"
+                    )
+                records.append(
+                    {
+                        "record_id": record_id,
+                        "fields": dict(zip(matrix_fields, row)),
+                    }
+                )
+            return records
+        for key in ("items", "records"):
+            if key not in candidate:
+                continue
+            values = candidate.get(key)
+            if isinstance(values, list):
+                return [item for item in values if isinstance(item, Mapping)]
+            raise RetryableProcessingError(
+                "lark-cli public record response has an invalid public record response shape"
+            )
+    raise RetryableProcessingError(
+        "lark-cli public record response has an invalid public record response shape"
+    )
+
+
+def _normalize_public_record_fields(fields: Mapping[str, Any]) -> dict[str, Any]:
+    normalized = dict(fields)
+    status = normalized.get("状态")
+    if isinstance(status, list) and len(status) == 1 and isinstance(status[0], str):
+        normalized["状态"] = status[0]
+    return normalized
+
+
+def _extract_public_record_id(record: Mapping[str, Any]) -> str | None:
+    for key in ("record_id", "recordId", "id"):
+        record_id = _clean_text(record.get(key))
+        if record_id is not None:
+            return record_id
+    return None
 
 
 def _extract_page_token(response: object) -> str | None:

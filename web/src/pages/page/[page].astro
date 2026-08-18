@@ -1,0 +1,30 @@
+---
+import KnowledgeList from '../../components/KnowledgeList.astro';
+import Pagination from '../../components/Pagination.astro';
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import { loadSnapshot, pageCount, pageItems } from '../../data';
+
+export function getStaticPaths() {
+  const snapshot = loadSnapshot();
+  const totalPages = pageCount(snapshot.items);
+  return Array.from({ length: Math.max(0, totalPages - 1) }, (_, index) => {
+    const currentPage = index + 2;
+    return {
+      params: { page: String(currentPage) },
+      props: { items: pageItems(snapshot.items, currentPage), currentPage, totalPages },
+    };
+  });
+}
+
+const { items, currentPage, totalPages } = Astro.props;
+---
+<BaseLayout title={`Everywhere · 第 ${currentPage} 页`}>
+  <main class="content-column">
+    <section class="page-heading">
+      <p class="eyebrow">KNOWLEDGE / PAGE {currentPage}</p>
+      <h1>公开知识时间流</h1>
+    </section>
+    <KnowledgeList items={items} />
+    <Pagination currentPage={currentPage} totalPages={totalPages} />
+  </main>
+</BaseLayout>

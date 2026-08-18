@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from pathlib import Path
+from urllib.parse import urlsplit
 
 
 class ConfigurationError(ValueError):
@@ -21,7 +23,18 @@ _STRING_FIELDS = (
     "deepseek_base_url",
     "analysis_schema_version",
     "temp_dir",
+    "site_public_url",
+    "site_state_dir",
+    "vercel_token",
+    "vercel_org_id",
+    "vercel_project_id",
 )
+_BOOLEAN_VALUES = {
+    "true": True,
+    "1": True,
+    "false": False,
+    "0": False,
+}
 
 
 def _validate_positive_integer(name: str, value: object) -> int:
@@ -48,6 +61,28 @@ def _read_positive_integer(name: str, default: int) -> int:
     return _validate_positive_integer(name, int(value))
 
 
+def _read_optional_text(name: str, default: str = "") -> str:
+    value = os.environ.get(name)
+    return default if value is None else value.strip()
+
+
+def _read_boolean(name: str, default: bool) -> bool:
+    value = os.environ.get(name)
+    if value is None:
+        return default
+    parsed = _BOOLEAN_VALUES.get(value.strip().casefold())
+    if parsed is None:
+        raise ConfigurationError(f"{name} must be true or false")
+    return parsed
+
+
+def _default_site_state_dir() -> str:
+    state_home = os.environ.get("XDG_STATE_HOME")
+    if state_home and state_home.strip():
+        return str(Path(state_home.strip()) / "knowledge-worker" / "site")
+    return str(Path.home() / ".local" / "state" / "knowledge-worker" / "site")
+
+
 @dataclass(frozen=True, slots=True)
 class WorkerConfig:
     """Validated settings used by the worker and future CLI entry points."""
@@ -65,11 +100,20 @@ class WorkerConfig:
     analysis_schema_version: str = "v1"
     temp_dir: str = ".tmp/knowledge-worker"
     request_timeout_seconds: int = 60
+    site_publish_enabled: bool = False
+    site_public_url: str = ""
+    site_state_dir: str = field(default_factory=_default_site_state_dir)
+    vercel_token: str = ""
+    vercel_org_id: str = ""
+    vercel_project_id: str = ""
 
     def __post_init__(self) -> None:
         for field_name in _STRING_FIELDS:
             if not isinstance(getattr(self, field_name), str):
                 raise ConfigurationError(f"{field_name} must be a string")
+
+        if not isinstance(self.site_publish_enabled, bool):
+            raise ConfigurationError("site_publish_enabled must be a boolean")
 
         for field_name in (
             "batch_limit",
@@ -112,6 +156,14 @@ class WorkerConfig:
             request_timeout_seconds=_read_positive_integer(
                 "WORKER_REQUEST_TIMEOUT_SECONDS", 60
             ),
+            site_publish_enabled=_read_boolean("SITE_PUBLISH_ENABLED", False),
+            site_public_url=_read_optional_text("SITE_PUBLIC_URL"),
+            site_state_dir=_read_optional_text(
+                "SITE_STATE_DIR", _default_site_state_dir()
+            ),
+            vercel_token=_read_optional_text("VERCEL_TOKEN"),
+            vercel_org_id=_read_optional_text("VERCEL_ORG_ID"),
+            vercel_project_id=_read_optional_text("VERCEL_PROJECT_ID"),
         )
 
         missing: list[str] = []
@@ -127,3 +179,17 @@ class WorkerConfig:
             raise ConfigurationError(f"Missing required configuration: {names}")
 
         return config
+
+    def validate_for_publish(self, *, dry_run: bool = False) -> None:
+        """Validate settings needed by an enabled publish operation."""
+        if not self.site_publish_enabled:
+            return
+        parsed = urlsplit(self.site_public_url)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise ConfigurationError(
+                "SITE_PUBLIC_URL must be an absolute http or https URL"
+            )
+        if not self.site_state_dir.strip():
+            raise ConfigurationError("SITE_STATE_DIR must not be empty")
+        if not dry_run and not self.vercel_token:
+            raise ConfigurationError("Missing required configuration: VERCEL_TOKEN")

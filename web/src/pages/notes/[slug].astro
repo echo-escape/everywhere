@@ -1,0 +1,67 @@
+---
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import { formatDate, loadSnapshot, type KnowledgeItem } from '../../data';
+
+export function getStaticPaths() {
+  const snapshot = loadSnapshot();
+  return snapshot.items.map((item) => ({ params: { slug: item.slug }, props: { item } }));
+}
+
+const { item } = Astro.props as { item: KnowledgeItem };
+---
+<BaseLayout title={`${item.title} · Everywhere`} description={item.summary_zh}>
+  <main class="content-column detail-page">
+    <p class="back-link"><a href="/">← 返回时间流</a></p>
+    <article>
+      <header class="detail-header">
+        <p class="eyebrow">KNOWLEDGE NOTE</p>
+        <h1>{item.title}</h1>
+        <div class="entry-meta">
+          <time datetime={item.published_at}>{formatDate(item.published_at)}</time>
+          {item.source && <span class="source">来源：{item.source}</span>}
+        </div>
+        {item.topic_tags_zh.length > 0 && (
+          <ul class="tag-list" aria-label="主题标签">
+            {item.topic_tags_zh.map((tag) => <li>{tag}</li>)}
+          </ul>
+        )}
+      </header>
+
+      <section class="detail-section">
+        <h2>中文摘要</h2>
+        <p class="lead">{item.summary_zh}</p>
+      </section>
+
+      {item.key_points_zh.length > 0 && (
+        <section class="detail-section">
+          <h2>关键观点</h2>
+          <ul class="reading-list">
+            {item.key_points_zh.map((point) => <li>{point}</li>)}
+          </ul>
+        </section>
+      )}
+
+      {item.follow_up_items_zh.length > 0 && (
+        <section class="detail-section">
+          <h2>待办 / 后续研究</h2>
+          <ul class="reading-list">
+            {item.follow_up_items_zh.map((followUp) => <li>{followUp}</li>)}
+          </ul>
+        </section>
+      )}
+
+      {item.limitations_zh && (
+        <section class="detail-section detail-note">
+          <h2>局限性说明</h2>
+          <p>{item.limitations_zh}</p>
+        </section>
+      )}
+
+      {item.original_url && (
+        <p class="original-source">
+          <a href={item.original_url} target="_blank" rel="noopener noreferrer">查看原始来源 ↗</a>
+        </p>
+      )}
+    </article>
+  </main>
+</BaseLayout>

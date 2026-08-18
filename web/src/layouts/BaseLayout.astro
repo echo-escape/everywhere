@@ -1,0 +1,34 @@
+---
+import '../styles/global.css';
+
+interface Props {
+  title: string;
+  description?: string;
+}
+
+const { title, description = 'Everywhere 公开知识时间流' } = Astro.props;
+const configuredSiteUrl = import.meta.env.SITE_PUBLIC_URL?.replace(/\/+$/, '');
+const canonicalUrl = configuredSiteUrl
+  ? new URL(Astro.url.pathname, `${configuredSiteUrl}/`).toString()
+  : undefined;
+---
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width" />
+    <meta name="description" content={description} />
+    {canonicalUrl && <link rel="canonical" href={canonicalUrl} />}
+    <title>{title}</title>
+  </head>
+  <body>
+    <div class="site-shell">
+      <header class="site-header">
+        <a class="brand" href="/">Everywhere</a>
+        <p class="brand-note">公开知识时间流</p>
+      </header>
+      <slot />
+      <footer class="site-footer">精选记录，持续整理。</footer>
+    </div>
+  </body>
+</html>
