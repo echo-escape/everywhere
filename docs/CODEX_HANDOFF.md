@@ -6,13 +6,15 @@
 
 ## 当前状态
 
-任务 1 至任务 10 已完成并经过当前环境验证；当前实现已包含单次运行 CLI、fake adapter 集成测试、启动脚本和 systemd 示例，V1.1 公开站实现见下方更新。
+任务 1 至任务 10 已完成并经过当前环境验证；当前实现已包含单次运行 CLI、fake adapter 集成测试、启动脚本、systemd 示例，以及 GitHub 到 Vercel 的公开快照发布链路。
 
-当前工作区已初始化 Git，当前分支为 `codex/knowledge-capture-v1`，当前 HEAD 为 `27a6dd5`；V1.1 实现和文档仍有未提交工作区变更。仓库没有 `main` 引用，因此未创建工作树。`.superpowers/` 是技能运行产生的临时目录，已加入 `.gitignore`。
+当前工作区在 `main` 分支，已推送至 `git@github.com:echo-escape/everywhere.git`，工作区干净。Vercel 项目已连接该仓库，生产分支为 `main`，根目录为 `web/`，并已验证 GitHub push 自动触发生产部署。
+
+当前公开地址：<https://dist-echo-escape-6072s-projects.vercel.app/>。Vercel 项目显示名称仍为 `dist`，后续如需可在 Vercel 控制台改名；这不影响部署。
 
 ## V1.1 公开知识站实现更新（2026-08-18）
 
-用户已批准进入实现。当前没有 `main` 引用，因此未创建工作树；实现均在当前分支完成，并保留用户已有的工作区变更。
+用户已批准进入实现。实现均已提交到 `main`，并保留用户已有的工作区变更。
 
 已实现：
 
@@ -23,6 +25,10 @@
 - 构建环境会剔除常见凭据变量；Vercel CLI `58.4.4` 已锁定在 `web/package.json` / `pnpm-lock.yaml`；`SITE_PUBLIC_URL` 会注入构建并生成 canonical URL。
 - `cli.py` / `config.py`：`--publish-site`、`--skip-publish`、发布摘要、退出码 1/2、发布配置和 dry-run 语义；发布默认关闭。
 - `web/`：Astro 静态站、首页月份时间流、分页、详情页、404、响应式样式和 fixture 构建测试。
+- `src/knowledge_worker/export_public_snapshot.py`：从真实飞书 Base 读取公开记录，生成脱敏且可追踪的 `web/data/public-snapshot.json`；内容未变化时不改写文件。
+- `scripts/publish-public-snapshot.sh`：加载本地 `.env`，导出快照、运行定向测试和 Astro build，随后只提交快照并 push 当前分支；支持 `--dry-run`。
+- `web/data/public-snapshot.json`：当前包含 4 条公开记录，仅保留站点白名单字段。
+- `web/src/data.ts`：无环境变量时默认读取仓库内快照，因此 Vercel Git 构建不依赖飞书凭据。
 
 主工作区已补充 `tests/integration/test_public_publish.py`，覆盖公开过滤、成功部署、dry-run、失败构建保留旧状态和 token 环境隔离；Lark 异常响应、真实矩阵响应、发布告警摘要和项目锁定 CLI 也有回归测试。
 
@@ -43,7 +49,7 @@
 - `pnpm 11.3.0`
 - 当前运行 Python 为 3.14；项目要求为 Python `>=3.11`
 - 已创建 `web/` Astro 工程，使用 `pnpm` 管理前端依赖和 fixture 构建测试
-- 没有创建 Git worktree；V1.1 当前工作区变更尚未提交
+- 当前发布工作不使用额外 Git worktree；`main` 工作区和远端均已同步
 - 当前存在由测试/编译生成的 `.pytest_cache/`、`src/knowledge_worker/__pycache__/` 和 `tests/__pycache__/`；这些目录已被 `.gitignore` 忽略，不属于功能源码。
 
 ## PRD 对照
@@ -153,6 +159,25 @@
 - `docs/superpowers/plans/2026-08-17-personal-knowledge-capture-implementation.md`：英文实现计划。
 - `docs/CODEX_HANDOFF.md`：本次交接文档。
 
+## GitHub 与 Vercel 验证结果
+
+- GitHub `origin`：`git@github.com:echo-escape/everywhere.git`。
+- `main` 已成功推送；最新远端提交为 `d4953c3`。
+- Vercel 已通过 Git 连接 GitHub 仓库 `echo-escape/everywhere`。
+- Vercel 构建配置：root `web`、framework `astro`、install `pnpm install --frozen-lockfile`、build `pnpm build`、output `dist`。
+- 生产环境已设置 `SITE_PUBLIC_URL=https://dist-echo-escape-6072s-projects.vercel.app`，并完成重新部署。
+- 已关闭该项目的 deployment SSO 保护；普通匿名 `curl` 可以读取首页。
+- 线上首页已确认包含 `Example Domain`、`Knowledge Worker`、`Web · 2026`、`Python 提供` 四条记录，canonical URL 正确。
+
+发布命令：
+
+```bash
+./scripts/publish-public-snapshot.sh --dry-run
+./scripts/publish-public-snapshot.sh
+```
+
+脚本默认读取仓库根目录 `.env`；也可以通过 `KNOWLEDGE_WORKER_ENV_FILE` 指定环境文件。`.env`、Vercel 本地配置和部署凭据不会提交到 GitHub。
+
 ## 测试与验证结果
 
 ### 已通过
@@ -164,7 +189,7 @@ uv run pytest -q
 240 passed
 ```
 
-V1.1 当前实现的最终 Python 全套结果为 `305 passed`；前端 fixture 测试和带 fixture 的 Astro build 均通过，真实 Base 读写演练已完成。真实 Vercel 外部验收仍是后续阶段。
+V1.1 当前实现的最终 Python 全套结果为 `311 passed`；前端 fixture 测试、默认真实快照 Astro build、快照发布脚本和线上匿名访问均通过。
 
 任务 3 最终定向结果为：
 
@@ -220,7 +245,7 @@ git diff --check
 
 - Python 包和测试统一使用 `uv`；站点工程和前端测试统一使用 `pnpm`。
 - 任务按子代理串行执行，每个任务经过实现、规格审查和代码质量审查；任务 5 起按该流程继续。
-- 当前目录已初始化 Git，工作分支为 `codex/knowledge-capture-v1`，基线提交和后续任务提交由本次执行维护。
+- 当前目录已初始化 Git，发布分支为 `main`，远端为用户提供的 GitHub 仓库；Vercel 生产部署跟随 `main`。
 - `require_lark` 与 `require_ai` 是独立配置开关；调用方可只测试模型配置，也可同时要求两类凭据。
 - 领域数据类内部的分析列表使用不可变 tuple；未来回写 JSON 或 Base 时显式转换为 list。
 - `errors.py` 直接复用 `logging_utils.redact_message()`，避免两套脱敏实现发生漂移。
@@ -228,6 +253,6 @@ git diff --check
 
 ## 下一步可直接执行
 
-1. 在目标 Linux 主机上用实际 `lark-cli --help` 核对 API 命令、分页字段、权限和附件下载响应。
-2. 配置真实 Base 表单/字段/视图与 `.env`，执行一次受控的 `--dry-run`，再执行真实单次批处理。
+1. Base 内容更新后，在本地执行 `./scripts/publish-public-snapshot.sh`，脚本会提交快照并 push `main`，Vercel 自动重新部署。
+2. 如需正式品牌地址，可在 Vercel 项目中绑定自定义域名，并同步更新 `SITE_PUBLIC_URL`。
 3. 在具备可选依赖和真实 DeepSeek 凭据的环境中完成 PDF/Office/OCR/模型链路验证，并补齐 Python 3.11-3.13 矩阵。
