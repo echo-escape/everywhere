@@ -877,6 +877,26 @@ def test_completed_writeback_failure_is_not_swallowed(
         )
 
 
+def test_permanent_error_writeback_failure_is_bounded_and_redacted(
+    fake_clock: FakeClock,
+    worker_config: WorkerConfig,
+):
+    repository = FailingSaveRepository()
+    model = FakeModel(error=PermanentProcessingError("attachment parse failed"))
+
+    outcome = process_record(
+        KnowledgeRecord(id="rec_1", text_excerpt="摘录"),
+        repository,
+        model,
+        config=worker_config,
+        clock=fake_clock,
+    )
+
+    assert outcome.status is Status.FAILED
+    assert outcome.record.error == "attachment parse failed"
+    assert "record=private" not in (outcome.record.error or "")
+
+
 def test_record_id_traversal_is_rejected_before_attachment_download(
     fake_clock: FakeClock,
     worker_config: WorkerConfig,
@@ -886,6 +906,31 @@ def test_record_id_traversal_is_rejected_before_attachment_download(
     outcome = process_record(
         KnowledgeRecord(
             id="../escape",
+            attachment=AttachmentRef(name="notes.txt", file_token="opaque-token"),
+        ),
+        FakeRepository(),
+        FakeModel(),
+        config=worker_config,
+        clock=fake_clock,
+        attachment_downloader=downloader,
+    )
+
+    assert outcome.status is Status.FAILED
+    assert outcome.record.error == "record temporary directory is invalid"
+    assert downloader.calls == []
+
+
+@pytest.mark.parametrize("record_id", [".", "..", "foo/..", "foo/bar", r"foo\bar"])
+def test_record_id_path_components_are_rejected_before_attachment_download(
+    record_id: str,
+    fake_clock: FakeClock,
+    worker_config: WorkerConfig,
+):
+    downloader = FakeAttachmentDownloader()
+
+    outcome = process_record(
+        KnowledgeRecord(
+            id=record_id,
             attachment=AttachmentRef(name="notes.txt", file_token="opaque-token"),
         ),
         FakeRepository(),

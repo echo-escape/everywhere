@@ -281,7 +281,7 @@ def process_record(
             retry_after=None,
             error=str(exc),
         )
-        repository.save_record(final)
+        _save_error_record(repository, final)
         return ProcessOutcome(final)
     finally:
         _cleanup_paths(cleanup_paths)
@@ -328,6 +328,15 @@ def _title_filename(record: KnowledgeRecord) -> str:
 
 def _record_temp_dir(temp_root: str | Path, record_id: str) -> Path:
     """Build a record temp directory without allowing path or symlink escape."""
+    if (
+        not isinstance(record_id, str)
+        or not record_id
+        or record_id in {".", ".."}
+        or "/" in record_id
+        or "\\" in record_id
+        or len(Path(record_id).parts) != 1
+    ):
+        raise PermanentProcessingError("record temporary directory is invalid")
     root = Path(temp_root)
     candidate = root / record_id
     try:
