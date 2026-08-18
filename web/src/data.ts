@@ -14,10 +14,13 @@ export type KnowledgeItem = {
   follow_up_items_zh: string[];
   limitations_zh: string | null;
   original_url: string | null;
+  body_text: string | null;
+  file_drive_url: string | null;
+  content_mode: 'full_text' | 'summary_only' | 'file_link_only';
 };
 
 export type KnowledgeSnapshot = {
-  schema_version: 1;
+  schema_version: 2;
   generated_at: string;
   content_hash: string;
   items: KnowledgeItem[];
@@ -35,7 +38,15 @@ const ITEM_KEYS = [
   'follow_up_items_zh',
   'limitations_zh',
   'original_url',
+  'body_text',
+  'file_drive_url',
+  'content_mode',
 ];
+
+const CONTENT_MODES = ['full_text', 'summary_only', 'file_link_only'] as const;
+const FULL_TEXT_LIMIT = 1500;
+const ALLOWED_DRIVE_DOMAINS = ['feishu.cn', 'larksuite.com', 'doubao.com'];
+type ContentMode = (typeof CONTENT_MODES)[number];
 
 function hasExactKeys(value: Record<string, unknown>, expected: string[]) {
   const actual = Object.keys(value).sort();
@@ -81,6 +92,71 @@ function validOriginalUrl(value: string | null) {
   }
 }
 
+function validDriveUrl(value: unknown, name: string) {
+  if (typeof value !== 'string' || value.trim() === '' || value !== value.trim()) {
+    throw new Error(`Invalid public snapshot: ${name} must be a safe file URL`);
+  }
+  try {
+    const authority = value.match(/^[a-z][a-z\d+.-]*:\/\/([^/?#]*)/i)?.[1] ?? '';
+    const hostPort = authority.slice(authority.lastIndexOf('@') + 1);
+    if (hostPort.includes(':')) {
+      throw new Error('explicit port');
+    }
+    const url = new URL(value);
+    const hostname = url.hostname.toLowerCase();
+    const allowedDomain = ALLOWED_DRIVE_DOMAINS.some(
+      (domain) => hostname === domain || hostname.endsWith(`.${domain}`),
+    );
+    if (
+      url.protocol !== 'https:' ||
+      url.username !== '' ||
+      url.password !== '' ||
+      url.port !== '' ||
+      !url.pathname.startsWith('/file/') ||
+      !allowedDomain
+    ) {
+      throw new Error('unsafe URL');
+    }
+  } catch {
+    throw new Error(`Invalid public snapshot: ${name} must be a safe file URL`);
+  }
+  return value;
+}
+
+function validContent(
+  mode: unknown,
+  body: unknown,
+  fileUrl: unknown,
+  index: number,
+): { content_mode: ContentMode; body_text: string | null; file_drive_url: string | null } {
+  if (typeof mode !== 'string' || !CONTENT_MODES.includes(mode as ContentMode)) {
+    throw new Error(`Invalid public snapshot: items[${index}].content_mode is invalid`);
+  }
+
+  if (mode === 'full_text') {
+    if (typeof body !== 'string' || body.trim() === '' || body.length > FULL_TEXT_LIMIT || fileUrl !== null) {
+      throw new Error(`Invalid public snapshot: items[${index}] has invalid full_text fields`);
+    }
+    return { content_mode: mode, body_text: body, file_drive_url: null };
+  }
+
+  if (mode === 'summary_only') {
+    if (body !== null || fileUrl !== null) {
+      throw new Error(`Invalid public snapshot: items[${index}] has invalid summary_only fields`);
+    }
+    return { content_mode: mode, body_text: null, file_drive_url: null };
+  }
+
+  if (body !== null) {
+    throw new Error(`Invalid public snapshot: items[${index}] has invalid file_link_only fields`);
+  }
+  return {
+    content_mode: mode,
+    body_text: null,
+    file_drive_url: validDriveUrl(fileUrl, `items[${index}].file_drive_url`),
+  };
+}
+
 function parseItem(value: unknown, index: number): KnowledgeItem {
   if (value === null || typeof value !== 'object' || !hasExactKeys(value as Record<string, unknown>, ITEM_KEYS)) {
     throw new Error(`Invalid public snapshot: item ${index} has an unexpected schema`);
@@ -98,6 +174,7 @@ function parseItem(value: unknown, index: number): KnowledgeItem {
     follow_up_items_zh: stringList(item.follow_up_items_zh, `items[${index}].follow_up_items_zh`),
     limitations_zh: nullableString(item.limitations_zh, `items[${index}].limitations_zh`),
     original_url: validOriginalUrl(nullableString(item.original_url, `items[${index}].original_url`)),
+    ...validContent(item.content_mode, item.body_text, item.file_drive_url, index),
   };
 }
 
@@ -120,7 +197,7 @@ export function loadSnapshot(): KnowledgeSnapshot {
   }
 
   const snapshot = parsed as Record<string, unknown>;
-  if (snapshot.schema_version !== 1) {
+  if (snapshot.schema_version !== 2) {
     throw new Error('Invalid public snapshot: unsupported schema_version');
   }
   if (!Array.isArray(snapshot.items)) {
@@ -128,7 +205,7 @@ export function loadSnapshot(): KnowledgeSnapshot {
   }
 
   return {
-    schema_version: 1,
+    schema_version: 2,
     generated_at: requiredString(snapshot.generated_at, 'generated_at'),
     content_hash: requiredString(snapshot.content_hash, 'content_hash'),
     items: snapshot.items.map(parseItem).sort((left, right) => {

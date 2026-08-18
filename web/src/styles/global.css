@@ -270,6 +270,11 @@ a:hover {
   overflow-wrap: anywhere;
 }
 
+.article-body {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
 .reading-list {
   padding-left: 1.3rem;
 }
@@ -286,6 +291,27 @@ a:hover {
   margin: 2rem 0 0;
   overflow-wrap: anywhere;
   word-break: break-word;
+}
+
+.file-link {
+  display: inline-block;
+  color: var(--accent);
+  font-size: 1.05rem;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.content-kind {
+  display: inline-block;
+  width: fit-content;
+  margin-top: 0.35rem;
+  padding: 0.2rem 0.5rem;
+  border: 1px solid #d5c5b8;
+  border-radius: 999px;
+  color: #79402c;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.72rem;
+  line-height: 1.4;
 }
 
 .button-link {

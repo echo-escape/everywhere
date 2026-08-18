@@ -1,5 +1,5 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "generated_at": "2026-08-18T03:00:00Z",
   "content_hash": "fixture-content-hash",
   "items": [
@@ -13,7 +13,10 @@
       "topic_tags_zh": ["知识管理", "公开站"],
       "follow_up_items_zh": ["继续验证公开字段"],
       "limitations_zh": "这是一个用于离线构建的测试局限性说明。",
-      "original_url": "https://example.com/alpha"
+      "original_url": "https://example.com/alpha",
+      "body_text": "完整短正文\n第二段",
+      "file_drive_url": null,
+      "content_mode": "full_text"
     },
     {
       "slug": "k-beta",
@@ -25,7 +28,10 @@
       "topic_tags_zh": [],
       "follow_up_items_zh": [],
       "limitations_zh": null,
-      "original_url": null
+      "original_url": null,
+      "body_text": null,
+      "file_drive_url": null,
+      "content_mode": "summary_only"
     },
     {
       "slug": "k-gamma",
@@ -37,7 +43,10 @@
       "topic_tags_zh": ["档案"],
       "follow_up_items_zh": [],
       "limitations_zh": null,
-      "original_url": "https://example.com/gamma"
+      "original_url": "https://example.com/gamma",
+      "body_text": null,
+      "file_drive_url": "https://example.feishu.cn/file/box_fixture",
+      "content_mode": "file_link_only"
     }
   ]
 }

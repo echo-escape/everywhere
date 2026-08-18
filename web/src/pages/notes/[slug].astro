@@ -32,6 +32,22 @@ const { item } = Astro.props as { item: KnowledgeItem };
         <p class="lead">{item.summary_zh}</p>
       </section>
 
+      {item.content_mode === 'full_text' && item.body_text !== null && (
+        <section class="detail-section article-body">
+          <h2>正文</h2>
+          <p>{item.body_text}</p>
+        </section>
+      )}
+
+      {item.content_mode === 'file_link_only' && item.file_drive_url !== null && (
+        <section class="detail-section">
+          <h2>原文文件</h2>
+          <a class="file-link" href={item.file_drive_url} target="_blank" rel="noopener noreferrer">
+            在飞书云盘打开文件 ↗
+          </a>
+        </section>
+      )}
+
       {item.key_points_zh.length > 0 && (
         <section class="detail-section">
           <h2>关键观点</h2>

@@ -21,6 +21,9 @@ const { items } = Astro.props;
               </div>
               <h3><a href={`/notes/${item.slug}/`}>{item.title}</a></h3>
               <p class="summary">{item.summary_zh}</p>
+              {item.content_mode === 'file_link_only' && (
+                <span class="content-kind" aria-label="内容类型：文件">文件</span>
+              )}
               {item.topic_tags_zh.length > 0 && (
                 <ul class="tag-list" aria-label="主题标签">
                   {item.topic_tags_zh.map((tag) => <li>{tag}</li>)}

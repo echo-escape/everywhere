@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -23,7 +23,10 @@ execFileSync(join(webRoot, 'node_modules', '.bin', 'astro'), ['build'], {
 
 const read = (path) => readFileSync(join(dist, path), 'utf8');
 const homepage = read('index.html');
+const fullTextDetail = read('notes/k-alpha/index.html');
+const summaryOnlyDetail = read('notes/k-beta/index.html');
 const julyDetail = read('notes/k-gamma/index.html');
+const fileDetail = julyDetail;
 
 assert(existsSync(join(dist, 'index.html')));
 assert(existsSync(join(dist, 'notes/k-alpha/index.html')));
@@ -34,6 +37,16 @@ assert.match(homepage, /八月的第二条摘要/);
 assert.match(homepage, /2026年8月/);
 assert.match(homepage, /2026年7月/);
 assert.match(homepage, /rel="canonical" href="https:\/\/everywhere\.example\/"/);
+assert.match(homepage, /class="content-kind"[^>]*>文件<\/span>/);
+assert.doesNotMatch(homepage, /box_fixture/);
+assert.match(fullTextDetail, /完整短正文/);
+assert.match(fullTextDetail, /第二段/);
+assert.match(fullTextDetail, /class="detail-section article-body"/);
+assert.doesNotMatch(summaryOnlyDetail, /class="article-body"/);
+assert.match(fileDetail, /在飞书云盘打开文件/);
+assert.match(fileDetail, /rel="noopener noreferrer"/);
+assert.match(fileDetail, /target="_blank"/);
+assert.doesNotMatch(fileDetail, /box_fixture[^"<]*正文/);
 assert.match(julyDetail, /七月的记录/);
 assert.doesNotMatch(julyDetail, /关键观点/);
 assert.doesNotMatch(julyDetail, /后续研究/);
@@ -42,6 +55,46 @@ assert.match(julyDetail, /rel="noopener noreferrer"/);
 assert.doesNotMatch(read('index.html'), new RegExp(privateSentinel));
 assert.doesNotMatch(read('404.html'), /KNOWLEDGE_SITE_DATA_FILE/);
 assert.equal(existsSync(join(dist, 'tests', 'fixtures', 'snapshot.json')), false);
+
+const invalidSnapshot = JSON.parse(readFileSync(fixture, 'utf8'));
+invalidSnapshot.items[1].body_text = 'INVALID_BODY_SENTINEL';
+const invalidFixtureRoot = mkdtempSync(join(tmpdir(), 'everywhere-invalid-snapshot-'));
+const invalidFixture = join(invalidFixtureRoot, 'snapshot.json');
+writeFileSync(invalidFixture, JSON.stringify(invalidSnapshot));
+const invalidBuildEnv = { ...buildEnv, KNOWLEDGE_SITE_DATA_FILE: invalidFixture };
+assert.throws(
+  () => execFileSync(join(webRoot, 'node_modules', '.bin', 'astro'), ['build'], {
+    cwd: webRoot,
+    env: invalidBuildEnv,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }),
+  (error) => {
+    assert.notEqual(error.status, 0);
+    const output = `${error.stdout ?? ''}${error.stderr ?? ''}`;
+    assert.doesNotMatch(output, /INVALID_BODY_SENTINEL/);
+    return true;
+  },
+);
+rmSync(invalidFixtureRoot, { recursive: true, force: true });
+
+const unsafeUrlSnapshot = JSON.parse(readFileSync(fixture, 'utf8'));
+unsafeUrlSnapshot.items[1].body_text = null;
+unsafeUrlSnapshot.items[1].content_mode = 'file_link_only';
+unsafeUrlSnapshot.items[1].file_drive_url = 'https://example.feishu.cn:443/file/unsafe-port';
+const unsafeUrlFixtureRoot = mkdtempSync(join(tmpdir(), 'everywhere-unsafe-url-'));
+const unsafeUrlFixture = join(unsafeUrlFixtureRoot, 'snapshot.json');
+writeFileSync(unsafeUrlFixture, JSON.stringify(unsafeUrlSnapshot));
+assert.throws(
+  () => execFileSync(join(webRoot, 'node_modules', '.bin', 'astro'), ['build'], {
+    cwd: webRoot,
+    env: { ...buildEnv, KNOWLEDGE_SITE_DATA_FILE: unsafeUrlFixture },
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }),
+  (error) => error.status !== 0,
+);
+rmSync(unsafeUrlFixtureRoot, { recursive: true, force: true });
 
 const temporaryRoot = mkdtempSync(join(tmpdir(), 'everywhere-site-test-'));
 cpSync(dist, join(temporaryRoot, 'dist'), { recursive: true });
