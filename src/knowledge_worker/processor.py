@@ -219,7 +219,7 @@ def process_record(
             follow_up_items_zh=analysis.follow_up_items_zh,
             limitations_zh=analysis.limitations_zh,
         )
-        _save_error_record(repository, final)
+        repository.save_record(final)
         return ProcessOutcome(final)
     except NeedsInputError as exc:
         final = replace(

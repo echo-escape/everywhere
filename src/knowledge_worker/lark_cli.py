@@ -575,10 +575,12 @@ def _materialize_attachment_download(response: object, destination: Path) -> Pat
             destination_matches = Path(saved_path).resolve() == destination.resolve()
             actual_size = destination.stat().st_size
         except OSError as exc:
+            _cleanup_verified_saved_path(saved_path, destination)
             raise RetryableProcessingError(
                 "lark-cli attachment download did not create a local file"
             ) from exc
         if not destination_matches or actual_size != size_bytes:
+            _cleanup_verified_saved_path(saved_path, destination)
             raise RetryableProcessingError(
                 "lark-cli attachment download did not create the requested file"
             )
@@ -605,6 +607,21 @@ def _attachment_download_metadata(response: object) -> Mapping[str, object] | No
     ):
         return data
     return None
+
+
+def _cleanup_verified_saved_path(saved_path: str, destination: Path) -> None:
+    """Remove only a verified regular file below the requested temp directory."""
+    candidate = Path(saved_path)
+    try:
+        if candidate.is_symlink() or not candidate.is_file():
+            return
+        candidate.resolve().relative_to(destination.parent.resolve())
+    except (OSError, ValueError):
+        return
+    try:
+        candidate.unlink()
+    except OSError:
+        return
 
 
 def _attachment_request_path(ref: AttachmentRef) -> str:

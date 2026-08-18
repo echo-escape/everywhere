@@ -861,6 +861,22 @@ def test_attachment_download_and_error_writeback_failure_is_bounded_and_redacted
     assert repository.saved_records[-1] == outcome.record
 
 
+def test_completed_writeback_failure_is_not_swallowed(
+    fake_clock: FakeClock,
+    worker_config: WorkerConfig,
+):
+    repository = FailingSaveRepository()
+
+    with pytest.raises(RuntimeError, match="record=private"):
+        process_record(
+            KnowledgeRecord(id="rec_1", text_excerpt="摘录"),
+            repository,
+            FakeModel(),
+            config=worker_config,
+            clock=fake_clock,
+        )
+
+
 def test_record_id_traversal_is_rejected_before_attachment_download(
     fake_clock: FakeClock,
     worker_config: WorkerConfig,

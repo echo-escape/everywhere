@@ -610,6 +610,100 @@ def test_download_attachment_metadata_mismatch_cleans_requested_output(
     assert not destination.exists()
 
 
+def test_download_attachment_metadata_mismatch_cleans_verified_saved_path(
+    tmp_path: Path,
+) -> None:
+    destination = tmp_path / "requested.txt"
+    saved_path = tmp_path / "cli-saved.txt"
+
+    def runner(args: list[str], env: dict[str, str], payload: dict[str, object] | None):
+        del args, env, payload
+        saved_path.write_bytes(b"hello")
+        return {
+            "content_type": "text/plain",
+            "saved_path": str(saved_path),
+            "size_bytes": 5,
+        }
+
+    repo = LarkCliRepository(
+        app_id="app_id",
+        app_token="secret-app-token",
+        table_id="tbl",
+        runner=runner,
+    )
+
+    with pytest.raises(RetryableProcessingError, match="local file"):
+        repo.download_attachment(
+            AttachmentRef(name="requested.txt", file_token="opaque-token"),
+            destination,
+        )
+
+    assert not saved_path.exists()
+
+
+def test_download_attachment_metadata_mismatch_does_not_delete_external_saved_path(
+    tmp_path: Path,
+) -> None:
+    destination = tmp_path / "requested" / "requested.txt"
+    external_path = tmp_path / "external" / "cli-saved.txt"
+
+    def runner(args: list[str], env: dict[str, str], payload: dict[str, object] | None):
+        del args, env, payload
+        external_path.parent.mkdir(parents=True, exist_ok=True)
+        external_path.write_bytes(b"hello")
+        return {
+            "content_type": "text/plain",
+            "saved_path": str(external_path),
+            "size_bytes": 5,
+        }
+
+    repo = LarkCliRepository(
+        app_id="app_id",
+        app_token="secret-app-token",
+        table_id="tbl",
+        runner=runner,
+    )
+
+    with pytest.raises(RetryableProcessingError, match="local file"):
+        repo.download_attachment(
+            AttachmentRef(name="requested.txt", file_token="opaque-token"),
+            destination,
+        )
+
+    assert external_path.exists()
+
+
+def test_download_attachment_size_mismatch_cleans_requested_file(
+    tmp_path: Path,
+) -> None:
+    destination = tmp_path / "requested.txt"
+
+    def runner(args: list[str], env: dict[str, str], payload: dict[str, object] | None):
+        del env, payload
+        output = Path(args[args.index("--output") + 1])
+        output.write_bytes(b"hello")
+        return {
+            "content_type": "text/plain",
+            "saved_path": str(output),
+            "size_bytes": 99,
+        }
+
+    repo = LarkCliRepository(
+        app_id="app_id",
+        app_token="secret-app-token",
+        table_id="tbl",
+        runner=runner,
+    )
+
+    with pytest.raises(RetryableProcessingError, match="requested file"):
+        repo.download_attachment(
+            AttachmentRef(name="requested.txt", file_token="opaque-token"),
+            destination,
+        )
+
+    assert not destination.exists()
+
+
 @pytest.mark.parametrize(
     ("stderr", "error_type"),
     [
