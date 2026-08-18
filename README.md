@@ -2,7 +2,7 @@
 
 [![Python Version](https://img.shields.io/badge/python-3.11%2B-blue)](https://www.python.org/)
 [![Dependency Manager](https://img.shields.io/badge/uv-managed-violet)](https://github.com/astral-sh/uv)
-[![Test Suite](https://img.shields.io/badge/tests-241%20passed-green)](tests/)
+[![Test Suite](https://img.shields.io/badge/tests-305%20passed-green)](tests/)
 
 Knowledge Worker 是一个面向个人知识收集的 Python worker：把飞书多维表格（Lark Base）作为低门槛收集入口，在 Linux 上按需批量处理网页、文本摘录、PDF、Office 文件和图片，再调用 DeepSeek 生成结构化中文结果并写回原表格。
 
@@ -98,6 +98,16 @@ uv run knowledge-worker --once --skip-publish      # 只处理队列
 ```bash
 pnpm --dir web test
 ```
+
+如果 Vercel 已连接 GitHub，可使用仓库快照发布脚本：它从 Base 读取公开记录，只更新 `web/data/public-snapshot.json`，内容未变化时不会提交；内容变化时提交并推送当前分支，由 Vercel 自动部署。
+
+```bash
+set -a; source .env; set +a
+./scripts/publish-public-snapshot.sh --dry-run
+./scripts/publish-public-snapshot.sh
+```
+
+脚本不会提交 `.env`、原始 Base 数据或 `web/dist/`。
 
 本地回归测试：
 

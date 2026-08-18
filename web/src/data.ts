@@ -102,10 +102,7 @@ function parseItem(value: unknown, index: number): KnowledgeItem {
 }
 
 export function loadSnapshot(): KnowledgeSnapshot {
-  const dataFile = process.env.KNOWLEDGE_SITE_DATA_FILE;
-  if (!dataFile) {
-    throw new Error('KNOWLEDGE_SITE_DATA_FILE is required for a static site build');
-  }
+  const dataFile = process.env.KNOWLEDGE_SITE_DATA_FILE ?? resolve(process.cwd(), 'data/public-snapshot.json');
 
   let parsed: unknown;
   try {

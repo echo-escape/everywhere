@@ -466,6 +466,22 @@ uv run knowledge-worker --once --skip-publish
 KNOWLEDGE_SITE_DATA_FILE="$PWD/web/tests/fixtures/snapshot.json" pnpm --dir web test
 ```
 
+#### 6) GitHub 快照发布（推荐）
+
+当 Vercel 项目已连接 GitHub 后，使用仓库脚本同步 Base 的公开数据。脚本只保存公开字段白名单生成的快照，不保存原始摘录、附件、记录 ID 或凭据。
+
+```bash
+set -a; source .env; set +a
+
+# 读取 Base、构建并检查，但不提交或推送
+./scripts/publish-public-snapshot.sh --dry-run
+
+# 读取 Base、构建、提交快照并推送当前分支
+./scripts/publish-public-snapshot.sh
+```
+
+只有 `content_hash` 变化时才会产生提交。脚本拒绝 detached HEAD，并使用普通 `git push origin <current-branch>`，不会强制覆盖远程历史。Vercel 项目应将 `web/` 设为 Root Directory，并将生产分支设为 GitHub 仓库的 `main`。
+
 ---
 
 ### 6.4 部署为定时任务 (Linux Cron / Systemd Timer)

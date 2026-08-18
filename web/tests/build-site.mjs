@@ -47,4 +47,18 @@ const temporaryRoot = mkdtempSync(join(tmpdir(), 'everywhere-site-test-'));
 cpSync(dist, join(temporaryRoot, 'dist'), { recursive: true });
 rmSync(temporaryRoot, { recursive: true, force: true });
 
+const defaultBuildEnv = { ...process.env, SITE_PUBLIC_URL: 'https://everywhere.example' };
+delete defaultBuildEnv.KNOWLEDGE_SITE_DATA_FILE;
+rmSync(dist, { recursive: true, force: true });
+execFileSync(join(webRoot, 'node_modules', '.bin', 'astro'), ['build'], {
+  cwd: webRoot,
+  env: defaultBuildEnv,
+  stdio: 'inherit',
+});
+
+const defaultHomepage = readFileSync(join(dist, 'index.html'), 'utf8');
+assert.match(defaultHomepage, /Example Domain/);
+assert.match(defaultHomepage, /Knowledge Worker/);
+assert.match(defaultHomepage, /canonical/);
+
 console.log('static site build checks passed');
