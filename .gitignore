@@ -3,6 +3,7 @@
 __pycache__/
 .pytest_cache/
 .superpowers/
+.worktrees/
 .tmp/
 dist/
 *.egg-info/
