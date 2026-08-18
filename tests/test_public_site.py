@@ -8,7 +8,9 @@ import pytest
 
 from knowledge_worker.public_site import (
     PublicExportError,
+    PublicKnowledgeItem,
     PublicKnowledgeSource,
+    PublicSnapshot,
     PublicSourceRecord,
     build_public_snapshot,
     serialize_snapshot,
@@ -63,9 +65,6 @@ def make_record(record_id: str = "rec-public", **overrides: object) -> PublicSou
         "内容保留模式": "summary_only",
         "正文": None,
         "文件云盘链接": None,
-        "文本摘录": "必须被过滤的私密内容",
-        "备注": "必须被过滤的备注",
-        "运行 ID": "private-run-id",
     }
     fields.update(overrides)
     return PublicSourceRecord(record_id=record_id, fields=fields)
@@ -270,27 +269,87 @@ def test_file_link_only_accepts_allowed_drive_domains(host: str) -> None:
     assert item.file_drive_url == f"https://{host}/file/box_1"
 
 
-def test_serialized_v2_item_never_contains_raw_private_fields() -> None:
-    source = FakePublicSource(
-        [
-            make_record(
-                **{
-                    "附件": [{"file_token": "raw-attachment-token"}],
-                    "文件 token": "raw-file-token",
-                    "临时 URL": "https://tmp.example/private-token",
-                    "错误信息": "private-processing-error",
-                }
-            )
-        ]
+@pytest.mark.parametrize(
+    "private_fields",
+    [
+        {"文本摘录": "raw-excerpt-sentinel"},
+        {"附件": [{"file_token": "raw-attachment-token"}]},
+        {"文件 token": "raw-file-token"},
+        {"临时 URL": "https://tmp.example/private-token"},
+        {"临时路径": "/tmp/private-path-sentinel"},
+        {"错误信息": "private-processing-error"},
+        {"锁定时间": "2026-08-18T08:00:00Z"},
+    ],
+)
+def test_unexpected_private_source_fields_abort_export(private_fields: dict[str, object]) -> None:
+    source = FakePublicSource([make_record(**private_fields)])
+
+    with pytest.raises(PublicExportError) as exc_info:
+        build_public_snapshot(source)
+
+    assert all(value not in str(exc_info.value) for value in map(str, private_fields.values()))
+
+
+def _manual_item(**overrides: object) -> PublicKnowledgeItem:
+    fields: dict[str, object] = {
+        "slug": "k-manual",
+        "title": "手工标题",
+        "source": "测试来源",
+        "published_at": "2026-08-18T08:00:00Z",
+        "summary_zh": "手工摘要",
+        "key_points_zh": (),
+        "topic_tags_zh": (),
+        "follow_up_items_zh": (),
+        "limitations_zh": None,
+        "original_url": None,
+        "body_text": None,
+        "file_drive_url": None,
+        "content_mode": "summary_only",
+    }
+    fields.update(overrides)
+    return PublicKnowledgeItem(**fields)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"content_mode": "unknown_mode"},
+        {"slug": "evil-slug-sentinel", "content_mode": "unknown_mode"},
+        {"content_mode": "full_text", "body_text": "manual-body-sentinel" + ("x" * 1501)},
+        {
+            "content_mode": "file_link_only",
+            "file_drive_url": "https://evil.example/private-token",
+        },
+    ],
+)
+def test_serialize_snapshot_rejects_invalid_manual_v2_items(
+    overrides: dict[str, object],
+) -> None:
+    snapshot = PublicSnapshot(
+        schema_version=2,
+        generated_at="2026-08-18T08:00:00Z",
+        content_hash="sha256:manual",
+        items=(_manual_item(**overrides),),
     )
 
-    serialized = serialize_snapshot(build_public_snapshot(source))
+    with pytest.raises(PublicExportError) as exc_info:
+        serialize_snapshot(snapshot)
 
-    assert "raw-attachment-token" not in serialized
-    assert "raw-file-token" not in serialized
-    assert "tmp.example" not in serialized
-    assert "private-processing-error" not in serialized
-    assert "必须被过滤的私密内容" not in serialized
+    assert "manual-body-sentinel" not in str(exc_info.value)
+    assert "evil.example" not in str(exc_info.value)
+    assert "evil-slug-sentinel" not in str(exc_info.value)
+
+
+def test_serialize_snapshot_rejects_manual_schema_v1_root() -> None:
+    snapshot = PublicSnapshot(
+        schema_version=1,
+        generated_at="2026-08-18T08:00:00Z",
+        content_hash="sha256:manual",
+        items=(_manual_item(),),
+    )
+
+    with pytest.raises(PublicExportError, match="schema"):
+        serialize_snapshot(snapshot)
 
 
 def test_hash_slug_collision_aborts_the_export(monkeypatch: pytest.MonkeyPatch) -> None:

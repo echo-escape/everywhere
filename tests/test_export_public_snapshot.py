@@ -59,8 +59,6 @@ def make_record(record_id: str = "rec-public", *, title: str = "公开标题") -
             "内容保留模式": "summary_only",
             "正文": None,
             "文件云盘链接": None,
-            "文本摘录": "不得写入快照",
-            "备注": "不得写入快照",
         },
     )
 

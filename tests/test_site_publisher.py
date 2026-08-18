@@ -19,12 +19,32 @@ class FakeSnapshot:
 
 
 def serialize_fake_snapshot(snapshot: FakeSnapshot) -> str:
+    items = []
+    for index, item in enumerate(snapshot.items):
+        items.append(
+            {
+                "slug": f"k-fake-{index}",
+                "title": "公开",
+                "source": None,
+                "published_at": snapshot.generated_at,
+                "summary_zh": "摘要",
+                "key_points_zh": [],
+                "topic_tags_zh": [],
+                "follow_up_items_zh": [],
+                "limitations_zh": None,
+                "original_url": None,
+                "body_text": None,
+                "file_drive_url": None,
+                "content_mode": "summary_only",
+                **item,
+            }
+        )
     return json.dumps(
         {
-            "schema_version": 1,
+            "schema_version": 2,
             "generated_at": snapshot.generated_at,
             "content_hash": snapshot.content_hash,
-            "items": list(snapshot.items),
+            "items": items,
         },
         ensure_ascii=False,
         sort_keys=True,
@@ -288,3 +308,101 @@ def test_unknown_private_keys_in_dist_json_fail_scan(tmp_path: Path) -> None:
 
     assert result.status == "failed"
     assert "base_record_id" not in (result.message or "")
+
+
+def _publisher_for_payload(
+    tmp_path: Path,
+    payload: dict[str, object],
+    calls: list[tuple[str, ...]],
+) -> SitePublisher:
+    def runner(argv: tuple[str, ...], *, cwd: Path, env: dict[str, str]) -> SimpleNamespace:
+        del cwd, env
+        calls.append(argv)
+        return completed()
+
+    return SitePublisher(
+        project_dir=tmp_path,
+        command_runner=runner,
+        snapshot_serializer=lambda _snapshot: json.dumps(payload),
+    )
+
+
+def _valid_v2_payload() -> dict[str, object]:
+    return {
+        "schema_version": 2,
+        "generated_at": "2026-08-18T08:00:00Z",
+        "content_hash": "sha256:payload",
+        "items": [
+            {
+                "slug": "k-payload",
+                "title": "公开标题",
+                "source": None,
+                "published_at": "2026-08-18T08:00:00Z",
+                "summary_zh": "公开摘要",
+                "key_points_zh": [],
+                "topic_tags_zh": [],
+                "follow_up_items_zh": [],
+                "limitations_zh": None,
+                "original_url": None,
+                "body_text": None,
+                "file_drive_url": None,
+                "content_mode": "summary_only",
+            }
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    "mutate_payload",
+    [
+        lambda payload: payload.update(schema_version=1),
+        lambda payload: payload["items"][0].pop("content_mode"),  # type: ignore[index]
+        lambda payload: payload["items"][0].update(  # type: ignore[index]
+            content_mode="file_link_only",
+            file_drive_url="https://evil.example/private-token",
+        ),
+    ],
+)
+def test_publisher_rejects_malformed_custom_snapshot_payload(
+    tmp_path: Path, mutate_payload
+) -> None:
+    payload = _valid_v2_payload()
+    mutate_payload(payload)
+    calls: list[tuple[str, ...]] = []
+    publisher = _publisher_for_payload(tmp_path, payload, calls)
+
+    result = publisher.publish(FakeSnapshot("sha256:new"))
+
+    assert result.status == "failed"
+    assert calls == []
+    assert "evil.example" not in (result.message or "")
+    assert "private-token" not in (result.message or "")
+
+
+def test_publisher_accepts_valid_v2_custom_snapshot_payload(tmp_path: Path) -> None:
+    payload = _valid_v2_payload()
+    calls: list[tuple[str, ...]] = []
+
+    def runner(argv: tuple[str, ...], *, cwd: Path, env: dict[str, str]) -> SimpleNamespace:
+        del env
+        calls.append(argv)
+        if argv == ("pnpm", "--dir", "web", "build"):
+            dist = tmp_path / "web" / "dist"
+            dist.mkdir(parents=True, exist_ok=True)
+            (dist / "index.html").write_text("public", encoding="utf-8")
+        return completed(stdout="Production: https://valid.example\n")
+
+    publisher = SitePublisher(
+        project_dir=tmp_path,
+        command_runner=runner,
+        snapshot_serializer=lambda _snapshot: json.dumps(payload),
+        vercel_token="secret",
+    )
+
+    result = publisher.publish(FakeSnapshot("sha256:new"))
+
+    assert result.status == "deployed"
+    assert calls == [
+        ("pnpm", "--dir", "web", "build"),
+        ("pnpm", "--dir", "web", "exec", "vercel", "deploy", "dist", "--prod", "--yes"),
+    ]

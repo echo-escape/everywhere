@@ -9,6 +9,8 @@ import subprocess
 import tempfile
 from typing import Any, Callable, Mapping, Sequence
 
+from .public_site import PublicExportError, validate_public_snapshot_payload
+
 
 BUILD_COMMAND = ("pnpm", "--dir", "web", "build")
 DEPLOY_COMMAND = (
@@ -23,22 +25,6 @@ DEPLOY_COMMAND = (
     "--yes",
 )
 
-_SNAPSHOT_KEYS = {"schema_version", "generated_at", "content_hash", "items"}
-_ITEM_KEYS = {
-    "slug",
-    "title",
-    "source",
-    "published_at",
-    "summary_zh",
-    "key_points_zh",
-    "topic_tags_zh",
-    "follow_up_items_zh",
-    "limitations_zh",
-    "original_url",
-    "body_text",
-    "file_drive_url",
-    "content_mode",
-}
 _FORBIDDEN_JSON_KEYS = {
     "base_record_id",
     "record_id",
@@ -210,15 +196,18 @@ def _validate_snapshot_json(value: object) -> None:
         return
     if not ("schema_version" in value or "items" in value or "content_hash" in value):
         return
-    if set(value) - _SNAPSHOT_KEYS:
-        raise DistScanError("snapshot JSON contains an unapproved field")
-    items = value.get("items")
-    if items is not None and not isinstance(items, list):
-        raise DistScanError("snapshot JSON has an invalid items value")
-    if isinstance(items, list):
-        for item in items:
-            if not isinstance(item, dict) or set(item) - _ITEM_KEYS:
-                raise DistScanError("snapshot JSON contains an unapproved item field")
+    try:
+        validate_public_snapshot_payload(value)
+    except PublicExportError as exc:
+        raise DistScanError("snapshot JSON is not valid schema v2") from exc
+
+
+def _validate_snapshot_text(serialized: str) -> None:
+    try:
+        payload = json.loads(serialized)
+        validate_public_snapshot_payload(payload)
+    except (json.JSONDecodeError, PublicExportError, TypeError):
+        raise DistScanError("snapshot payload is not valid schema v2") from None
 
 
 def scan_dist(
@@ -317,6 +306,7 @@ class SitePublisher:
             serialized = self.snapshot_serializer(snapshot)
             if not isinstance(serialized, str):
                 raise TypeError("snapshot serializer must return text")
+            _validate_snapshot_text(serialized)
             with tempfile.NamedTemporaryFile(
                 mode="w",
                 encoding="utf-8",

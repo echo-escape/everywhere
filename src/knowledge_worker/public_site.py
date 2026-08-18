@@ -53,6 +53,9 @@ _REQUIRED_PUBLIC_FIELDS: Final = (
     _FILE_DRIVE_URL_FIELD,
     _CONTENT_MODE_FIELD,
 )
+_PUBLIC_SNAPSHOT_KEYS: Final = frozenset(
+    {"schema_version", "generated_at", "content_hash", "items"}
+)
 
 _PUBLIC_ITEM_KEYS: Final = frozenset(
     {
@@ -167,10 +170,15 @@ def build_public_snapshot(
         if not isinstance(source_record, PublicSourceRecord):
             raise PublicExportError("public source yielded an invalid record")
         fields = source_record.fields
+        slug = _slug_for_record_id(source_record.record_id)
+        if any(
+            not isinstance(field_name, str) or field_name not in _REQUIRED_PUBLIC_FIELDS
+            for field_name in fields
+        ):
+            raise PublicExportError(f"public record {slug} contains unapproved fields")
         if fields.get(_STATUS_FIELD) != "Completed" or fields.get(_PUBLIC_FIELD) is not True:
             continue
 
-        slug = _slug_for_record_id(source_record.record_id)
         if slug in seen_slugs:
             raise PublicExportError(f"duplicate public detail-page slug: {slug}")
         seen_slugs.add(slug)
@@ -225,21 +233,24 @@ def build_public_snapshot(
 
 def serialize_snapshot(snapshot: PublicSnapshot) -> str:
     """Serialize only the versioned public snapshot schema as stable JSON."""
+    if not isinstance(snapshot, PublicSnapshot):
+        raise PublicExportError("snapshot is not a public snapshot")
+    if snapshot.schema_version != _SCHEMA_VERSION:
+        raise PublicExportError("snapshot has unsupported schema version")
     payload = {
         "schema_version": snapshot.schema_version,
         "generated_at": snapshot.generated_at,
         "content_hash": snapshot.content_hash,
         "items": [_item_payload(item) for item in snapshot.items],
     }
-    if set(payload) != {"schema_version", "generated_at", "content_hash", "items"}:
-        raise PublicExportError("snapshot serialization contains unknown top-level fields")
-    if any(set(item) != _PUBLIC_ITEM_KEYS for item in payload["items"]):
-        raise PublicExportError("snapshot serialization contains unknown item fields")
+    validate_public_snapshot_payload(payload)
     return _canonical_json(payload)
 
 
 def _item_payload(item: PublicKnowledgeItem) -> dict[str, object]:
-    return {
+    if not isinstance(item, PublicKnowledgeItem):
+        raise PublicExportError("snapshot contains an invalid public item")
+    payload = {
         "slug": item.slug,
         "title": item.title,
         "source": item.source,
@@ -254,6 +265,70 @@ def _item_payload(item: PublicKnowledgeItem) -> dict[str, object]:
         "file_drive_url": item.file_drive_url,
         "content_mode": item.content_mode,
     }
+    _validate_public_item_payload(payload)
+    return payload
+
+
+def validate_public_snapshot_payload(payload: object) -> None:
+    """Validate the exact public schema at a JSON/publish boundary."""
+    if not isinstance(payload, Mapping) or set(payload) != _PUBLIC_SNAPSHOT_KEYS:
+        raise PublicExportError("snapshot payload has invalid root fields")
+    if payload.get("schema_version") != _SCHEMA_VERSION:
+        raise PublicExportError("snapshot payload has unsupported schema version")
+    generated_at = payload.get("generated_at")
+    if not isinstance(generated_at, str):
+        raise PublicExportError("snapshot payload has invalid generated_at")
+    try:
+        _normalize_datetime(generated_at, "generated_at")
+    except PublicExportError as exc:
+        raise PublicExportError("snapshot payload has invalid generated_at") from exc
+    content_hash = payload.get("content_hash")
+    if not isinstance(content_hash, str) or not content_hash.strip():
+        raise PublicExportError("snapshot payload has invalid content_hash")
+    items = payload.get("items")
+    if not isinstance(items, list):
+        raise PublicExportError("snapshot payload has invalid items")
+    for item in items:
+        _validate_public_item_payload(item)
+
+
+def _validate_public_item_payload(item: object) -> None:
+    if not isinstance(item, Mapping) or set(item) != _PUBLIC_ITEM_KEYS:
+        raise PublicExportError("snapshot item has invalid fields")
+
+    slug = item.get("slug")
+    if not isinstance(slug, str) or not slug.strip():
+        raise PublicExportError("snapshot item has invalid slug")
+    for field_name in ("title", "summary_zh"):
+        value = item.get(field_name)
+        if not isinstance(value, str) or not value.strip():
+            raise PublicExportError(f"snapshot item has invalid {field_name}")
+    published_at = item.get("published_at")
+    if not isinstance(published_at, str):
+        raise PublicExportError("snapshot item has invalid published_at")
+    try:
+        _normalize_datetime(published_at, "published_at")
+    except PublicExportError as exc:
+        raise PublicExportError("snapshot item has invalid published_at") from exc
+
+    for field_name in ("source", "limitations_zh", "original_url"):
+        value = item.get(field_name)
+        if value is not None and not isinstance(value, str):
+            raise PublicExportError(f"snapshot item has invalid {field_name}")
+    for field_name in ("key_points_zh", "topic_tags_zh", "follow_up_items_zh"):
+        value = item.get(field_name)
+        if not isinstance(value, list) or any(not isinstance(entry, str) for entry in value):
+            raise PublicExportError(f"snapshot item has invalid {field_name}")
+
+    original_url = item.get("original_url")
+    if original_url is not None and _public_url(original_url)[1]:
+        raise PublicExportError("snapshot item has invalid original_url")
+    _validate_public_content_values(
+        item.get("content_mode"),
+        item.get("body_text"),
+        item.get("file_drive_url"),
+        slug,
+    )
 
 
 def _canonical_json(payload: Mapping[str, object]) -> str:
@@ -345,35 +420,51 @@ def _public_url(value: object) -> tuple[str | None, bool]:
 def _public_content(
     fields: Mapping[str, object], slug: str
 ) -> tuple[str, str | None, str | None]:
-    mode = fields.get(_CONTENT_MODE_FIELD)
-    body = fields.get(_BODY_FIELD)
-    file_url = fields.get(_FILE_DRIVE_URL_FIELD)
+    return _validate_public_content_values(
+        fields.get(_CONTENT_MODE_FIELD),
+        fields.get(_BODY_FIELD),
+        fields.get(_FILE_DRIVE_URL_FIELD),
+        slug,
+    )
 
-    if mode not in (_FULL_TEXT_MODE, _SUMMARY_ONLY_MODE, _FILE_LINK_ONLY_MODE):
-        raise PublicExportError(f"public record {slug} has invalid {_CONTENT_MODE_FIELD}")
+
+def _validate_public_content_values(
+    mode: object,
+    body: object,
+    file_url: object,
+    slug: str,
+) -> tuple[str, str | None, str | None]:
+    if not isinstance(mode, str) or mode not in (
+        _FULL_TEXT_MODE,
+        _SUMMARY_ONLY_MODE,
+        _FILE_LINK_ONLY_MODE,
+    ):
+        raise PublicExportError(f"public item has invalid {_CONTENT_MODE_FIELD}")
 
     if mode == _FULL_TEXT_MODE:
         if not isinstance(body, str) or not body.strip() or len(body) > _FULL_TEXT_LIMIT:
-            raise PublicExportError(f"public record {slug} has invalid {_BODY_FIELD}")
+            raise PublicExportError(f"public item has invalid {_BODY_FIELD}")
         if file_url is not None:
             raise PublicExportError(
-                f"public record {slug} has invalid {_FILE_DRIVE_URL_FIELD} for {_CONTENT_MODE_FIELD}"
+                f"public item has invalid {_FILE_DRIVE_URL_FIELD} for {_CONTENT_MODE_FIELD}"
             )
         return mode, body, None
 
     if mode == _SUMMARY_ONLY_MODE:
         if body is not None or file_url is not None:
             raise PublicExportError(
-                f"public record {slug} has invalid content fields for {_CONTENT_MODE_FIELD}"
+                f"public item has invalid content fields for {_CONTENT_MODE_FIELD}"
             )
         return mode, None, None
 
     if body is not None:
         raise PublicExportError(
-            f"public record {slug} has invalid {_BODY_FIELD} for {_CONTENT_MODE_FIELD}"
+            f"public item has invalid {_BODY_FIELD} for {_CONTENT_MODE_FIELD}"
         )
     if not _is_safe_drive_url(file_url):
-        raise PublicExportError(f"public record {slug} has invalid {_FILE_DRIVE_URL_FIELD}")
+        raise PublicExportError(f"public item has invalid {_FILE_DRIVE_URL_FIELD}")
+    if not isinstance(file_url, str):
+        raise PublicExportError(f"public item has invalid {_FILE_DRIVE_URL_FIELD}")
     return mode, None, file_url
 
 
