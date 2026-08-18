@@ -118,6 +118,18 @@ def test_domain_models_are_immutable():
         record.title = "changed"
 
 
+@pytest.mark.parametrize("value", [None, False, True])
+def test_checkbox_fields_preserve_three_state_values(value: bool | None) -> None:
+    record = KnowledgeRecord(
+        id="rec_1",
+        allow_ai=value,
+        public_visible=value,
+    )
+
+    assert record.allow_ai is value
+    assert record.public_visible is value
+
+
 def test_due_and_stale_lock_helpers_cover_queue_and_lock_states():
     now = datetime(2026, 8, 17, 12, tzinfo=timezone.utc)
     assert is_due(KnowledgeRecord(id="pending", status=Status.PENDING), now)

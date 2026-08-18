@@ -11,6 +11,7 @@ from hashlib import sha256
 from typing import Literal
 
 from knowledge_worker.errors import MissingInputError
+from knowledge_worker.retention import ContentMode
 
 
 class Status(StrEnum):
@@ -64,6 +65,7 @@ class AnalysisResult:
     topic_tags_zh: tuple[str, ...] = field(default_factory=tuple)
     follow_up_items_zh: tuple[str, ...] = field(default_factory=tuple)
     limitations_zh: str = ""
+    title_zh: str = ""
 
     def __post_init__(self) -> None:
         for field_name in ("key_points_zh", "topic_tags_zh", "follow_up_items_zh"):
@@ -81,7 +83,11 @@ class KnowledgeRecord:
     text_excerpt: str | None = None
     source: str | None = None
     note: str | None = None
-    allow_ai: bool = True
+    allow_ai: bool | None = None
+    public_visible: bool | None = None
+    body_text: str | None = None
+    file_drive_url: str | None = None
+    content_mode: ContentMode | str | None = None
     captured_at: datetime | None = None
     status: Status | str = Status.PENDING
     retry_count: int = 0
