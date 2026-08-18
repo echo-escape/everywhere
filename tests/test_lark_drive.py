@@ -8,10 +8,12 @@ from knowledge_worker.domain import AttachmentRef
 from knowledge_worker.errors import PermanentProcessingError, RetryableProcessingError
 from knowledge_worker.lark_drive import LarkDriveArchive
 
+_REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+
 
 def _workspace_file(tmp_path: Path) -> tuple[Path, Path]:
     relative = Path(".tmp") / "knowledge-worker" / "task-4" / tmp_path.name / "report.pdf"
-    path = Path.cwd() / relative
+    path = _REPOSITORY_ROOT / relative
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b"report")
     return relative, path
@@ -20,7 +22,7 @@ def _workspace_file(tmp_path: Path) -> tuple[Path, Path]:
 def _remove_workspace_file(path: Path) -> None:
     path.unlink(missing_ok=True)
     for parent in path.parents:
-        if parent == Path.cwd() or parent == Path.cwd().parent:
+        if parent == _REPOSITORY_ROOT:
             break
         try:
             parent.rmdir()
@@ -153,9 +155,97 @@ def test_upload_rejects_non_success_envelope_without_leaking_details(
     finally:
         _remove_workspace_file(path)
 
-    assert str(exc_info.value) == "Lark Drive upload response was invalid"
+    assert str(exc_info.value) == "Lark Drive upload failed temporarily"
     assert relative.as_posix() not in str(exc_info.value)
     assert "secret" not in str(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        {
+            "ok": False,
+            "error": "permission denied token=folder-secret path=/private/report.pdf",
+        },
+        {
+            "ok": False,
+            "error": {
+                "code": "INVALID_CONFIGURATION",
+                "message": "configuration contains token=folder-secret",
+            },
+        },
+        {
+            "ok": False,
+            "data": {"error": "permission denied token=folder-secret"},
+        },
+    ],
+)
+def test_json_permission_or_configuration_failure_is_permanent_and_redacted(
+    tmp_path: Path, response: object
+) -> None:
+    relative, path = _workspace_file(tmp_path)
+    try:
+        archive = LarkDriveArchive(
+            base_url="https://example.feishu.cn",
+            runner=lambda *args: response,
+        )
+
+        with pytest.raises(PermanentProcessingError) as exc_info:
+            archive.ensure_drive_url(AttachmentRef(name="report.pdf"), path)
+    finally:
+        _remove_workspace_file(path)
+
+    assert str(exc_info.value) == "Lark Drive upload failed permanently"
+    assert "folder-secret" not in str(exc_info.value)
+    assert "/private/report.pdf" not in str(exc_info.value)
+    assert relative.as_posix() not in str(exc_info.value)
+
+
+def test_json_transient_failure_remains_retryable_without_leaking_details(
+    tmp_path: Path,
+) -> None:
+    relative, path = _workspace_file(tmp_path)
+    try:
+        archive = LarkDriveArchive(
+            base_url="https://example.feishu.cn",
+            runner=lambda *args: {
+                "ok": False,
+                "error": "rate limit token=folder-secret path=/private/report.pdf",
+            },
+        )
+
+        with pytest.raises(RetryableProcessingError) as exc_info:
+            archive.ensure_drive_url(AttachmentRef(name="report.pdf"), path)
+    finally:
+        _remove_workspace_file(path)
+
+    assert str(exc_info.value) == "Lark Drive upload failed temporarily"
+    assert "folder-secret" not in str(exc_info.value)
+    assert "/private/report.pdf" not in str(exc_info.value)
+    assert relative.as_posix() not in str(exc_info.value)
+
+
+@pytest.mark.parametrize("cwd_kind", ["repository-subdirectory", "outside-repository"])
+def test_upload_argv_is_repository_relative_from_any_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cwd_kind: str
+) -> None:
+    relative, path = _workspace_file(tmp_path)
+    calls: list[tuple[object, ...]] = []
+    cwd = _REPOSITORY_ROOT / "src" if cwd_kind == "repository-subdirectory" else tmp_path
+    monkeypatch.chdir(cwd)
+
+    try:
+        archive = LarkDriveArchive(
+            base_url="https://example.feishu.cn",
+            runner=lambda *args: (
+                calls.append(args), {"ok": True, "data": {"file_token": "box_uploaded"}}
+            )[1],
+        )
+        archive.ensure_drive_url(AttachmentRef(name="report.pdf"), path)
+    finally:
+        _remove_workspace_file(path)
+
+    assert calls[0][0][3] == relative.as_posix()
 
 
 def test_upload_rejects_path_outside_workspace_without_leaking_path(

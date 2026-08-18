@@ -30,6 +30,7 @@ _PERMANENT_CLI_HINTS = (
     "403",
 )
 _SUPPORTED_TENANT_DOMAINS = ("feishu.cn", "larksuite.com", "doubao.com")
+_REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 
 
 class _ArchiveCliInvocationError(RuntimeError):
@@ -191,7 +192,7 @@ def _clean_text(value: object) -> str | None:
 
 
 def _workspace_relative_path(local_path: Path) -> str:
-    workspace = Path.cwd().resolve()
+    workspace = _REPOSITORY_ROOT
     try:
         resolved = local_path.resolve()
         relative = resolved.relative_to(workspace)
@@ -205,7 +206,11 @@ def _workspace_relative_path(local_path: Path) -> str:
 
 
 def _extract_file_token(response: object) -> str | None:
-    if not isinstance(response, Mapping) or response.get("ok") is not True:
+    if not isinstance(response, Mapping):
+        return None
+    if response.get("ok") is False:
+        _raise_response_failure(response)
+    if response.get("ok") is not True:
         return None
 
     data = response.get("data")
@@ -218,3 +223,35 @@ def _extract_file_token(response: object) -> str | None:
             if token:
                 return token
     return None
+
+
+def _raise_response_failure(response: Mapping[object, object]) -> None:
+    error_text = _response_error_text(response).casefold()
+    if any(hint in error_text for hint in _PERMANENT_CLI_HINTS):
+        raise PermanentProcessingError("Lark Drive upload failed permanently")
+    raise RetryableProcessingError("Lark Drive upload failed temporarily")
+
+
+def _response_error_text(response: Mapping[object, object]) -> str:
+    parts: list[str] = []
+
+    def collect(value: object) -> None:
+        if isinstance(value, Mapping):
+            for key in (
+                "error",
+                "code",
+                "status",
+                "status_code",
+                "message",
+                "detail",
+                "data",
+            ):
+                if key in value:
+                    collect(value[key])
+        elif isinstance(value, str):
+            parts.append(value)
+        elif isinstance(value, (int, float)) and not isinstance(value, bool):
+            parts.append(str(value))
+
+    collect(response)
+    return " ".join(parts)
