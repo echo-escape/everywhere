@@ -134,7 +134,7 @@ class WorkerConfig:
     max_retries: int = 3
     stale_lock_minutes: int = 30
     max_text_chars: int = 30000
-    analysis_schema_version: str = "v1"
+    analysis_schema_version: str = "v2"
     temp_dir: str = ".tmp/knowledge-worker"
     request_timeout_seconds: int = 60
     site_publish_enabled: bool = False
@@ -192,7 +192,7 @@ class WorkerConfig:
             ),
             max_text_chars=_read_positive_integer("WORKER_MAX_TEXT_CHARS", 30000),
             analysis_schema_version=_read_text(
-                "WORKER_ANALYSIS_SCHEMA_VERSION", "v1"
+                "WORKER_ANALYSIS_SCHEMA_VERSION", "v2"
             ),
             temp_dir=_read_text("WORKER_TEMP_DIR", ".tmp/knowledge-worker"),
             request_timeout_seconds=_read_positive_integer(

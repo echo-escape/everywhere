@@ -10,7 +10,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, build_opener
 
 from .config import WorkerConfig
-from .domain import AnalysisResult
+from .domain import AnalysisResult, OcrProcessingResult
 from .errors import PermanentProcessingError, RetryableProcessingError
 from .ports import ModelClient
 
@@ -24,11 +24,23 @@ _EXPECTED_KEYS = (
 )
 _LIST_KEYS = ("key_points_zh", "topic_tags_zh", "follow_up_items_zh")
 _SCALAR_KEYS = ("summary_zh", "limitations_zh")
+_OCR_RECONSTRUCTION_KEY = "reconstructed_text"
 _JSON_SCHEMA_INSTRUCTION = (
     "请只返回有效 JSON 对象，且必须包含以下六个键："
     "title_zh、summary_zh、key_points_zh、topic_tags_zh、"
     "follow_up_items_zh、limitations_zh。"
     "title_zh、summary_zh 和 limitations_zh 必须是字符串；"
+    "title_zh 规范化后不能为空且最长 120 个字符；"
+    "key_points_zh、topic_tags_zh、follow_up_items_zh 必须是字符串数组。"
+)
+_OCR_JSON_SCHEMA_INSTRUCTION = (
+    "请只返回有效 JSON 对象，且必须包含以下七个键："
+    "reconstructed_text、title_zh、summary_zh、key_points_zh、topic_tags_zh、"
+    "follow_up_items_zh、limitations_zh。"
+    "reconstructed_text 必须是对输入原始 OCR 文本的保真重建：只可恢复段落、标题、"
+    "列表、换行、空格，并修复非常明显的 OCR 错误；不得总结、翻译、改写、补写或猜测，"
+    "无法确认的内容保留原状或标记 [无法辨认]。"
+    "reconstructed_text、title_zh、summary_zh 和 limitations_zh 必须是字符串；"
     "title_zh 规范化后不能为空且最长 120 个字符；"
     "key_points_zh、topic_tags_zh、follow_up_items_zh 必须是字符串数组。"
 )
@@ -89,11 +101,47 @@ def parse_analysis_response(payload: str) -> AnalysisResult:
     )
 
 
+def parse_ocr_processing_response(payload: str) -> OcrProcessingResult:
+    """Validate the exact OCR reconstruction plus six-field analysis contract."""
+    try:
+        parsed = json.loads(payload)
+    except json.JSONDecodeError as exc:
+        raise RetryableProcessingError("OCR processing response was not valid JSON") from exc
+
+    if not isinstance(parsed, dict):
+        raise RetryableProcessingError("OCR processing response must be a JSON object")
+
+    expected_keys = {_OCR_RECONSTRUCTION_KEY, *_EXPECTED_KEYS}
+    if set(parsed) != expected_keys or len(parsed) != len(expected_keys):
+        raise RetryableProcessingError(
+            "OCR processing response must contain exactly the expected seven keys"
+        )
+
+    reconstructed_text = parsed[_OCR_RECONSTRUCTION_KEY]
+    if not isinstance(reconstructed_text, str) or not reconstructed_text.strip():
+        raise RetryableProcessingError(
+            "OCR processing field reconstructed_text must be a non-empty string"
+        )
+
+    analysis_payload = {
+        field_name: parsed[field_name] for field_name in _EXPECTED_KEYS
+    }
+    return OcrProcessingResult(
+        reconstructed_text=reconstructed_text,
+        analysis=parse_analysis_response(
+            json.dumps(analysis_payload, ensure_ascii=False)
+        ),
+    )
+
+
 class NullModelClient(ModelClient):
     """Deterministic no-op analysis client used when AI is disabled."""
 
     def analyze(self, text: str) -> AnalysisResult:
         return AnalysisResult()
+
+    def analyze_ocr(self, raw_text: str) -> OcrProcessingResult:
+        return OcrProcessingResult(reconstructed_text=raw_text, analysis=AnalysisResult())
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,6 +192,48 @@ class DeepSeekClient(ModelClient):
             raise RetryableProcessingError("deepseek request timed out") from exc
 
         return parse_analysis_response(self._extract_content(response_text))
+
+    def analyze_ocr(self, raw_text: str) -> OcrProcessingResult:
+        if not self.config.deepseek_api_key:
+            raise PermanentProcessingError("deepseek api key is not configured")
+        if not self.config.deepseek_model:
+            raise PermanentProcessingError("deepseek model is not configured")
+        if not self.config.deepseek_base_url:
+            raise PermanentProcessingError("deepseek base url is not configured")
+
+        request = Request(
+            url=self._endpoint_url(),
+            data=json.dumps(
+                {
+                    "model": self.config.deepseek_model,
+                    "messages": [
+                        {"role": "system", "content": _OCR_JSON_SCHEMA_INSTRUCTION},
+                        {"role": "user", "content": raw_text},
+                    ],
+                    "response_format": {"type": "json_object"},
+                },
+                ensure_ascii=False,
+            ).encode("utf-8"),
+            headers={
+                "Authorization": f"Bearer {self.config.deepseek_api_key}",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+
+        try:
+            with self._opener().open(
+                request, timeout=self.config.request_timeout_seconds
+            ) as response:
+                response_text = response.read().decode("utf-8")
+        except HTTPError as exc:
+            raise self._map_http_error(exc) from exc
+        except URLError as exc:
+            raise RetryableProcessingError("deepseek request failed") from exc
+        except socket.timeout as exc:
+            raise RetryableProcessingError("deepseek request timed out") from exc
+
+        return parse_ocr_processing_response(self._extract_content(response_text))
 
     def _opener(self) -> _Opener:
         if self.opener is not None:

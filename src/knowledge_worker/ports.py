@@ -7,7 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
-from .domain import AnalysisResult, AttachmentRef, KnowledgeRecord
+from .domain import AnalysisResult, AttachmentRef, KnowledgeRecord, OcrProcessingResult
 
 if TYPE_CHECKING:
     from .public_site import PublicSourceRecord
@@ -46,6 +46,9 @@ class ModelClient(Protocol):
 
     def analyze(self, text: str) -> AnalysisResult:
         """Return structured analysis for the supplied source text."""
+
+    def analyze_ocr(self, raw_text: str) -> OcrProcessingResult:
+        """Return a faithful OCR reconstruction and its structured analysis."""
 
 
 @runtime_checkable

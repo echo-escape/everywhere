@@ -120,16 +120,34 @@ def process_record(
             content_type=extracted.content_type,
             text=normalized_text,
         )
+        is_image_input = (
+            selected_input.kind == "attachment" and extracted.content_type == "image"
+        )
         digest = content_hash(normalized_text)
         current_key = idempotency_key(
             record.id, digest, worker_config.analysis_schema_version
         )
         if selected_input.kind == "attachment":
-            retention_is_current = (
-                record.file_drive_url is None
-                and record.content_mode == decision.mode
-                and record.body_text == decision.body_text
-            )
+            if is_image_input:
+                retention_is_current = record.file_drive_url is None and (
+                    (
+                        decision.mode is ContentMode.FULL_TEXT
+                        and isinstance(record.body_text, str)
+                        and bool(record.body_text.strip())
+                        and record.content_mode == decision.mode
+                    )
+                    or (
+                        decision.mode is ContentMode.SUMMARY_ONLY
+                        and record.body_text is None
+                        and record.content_mode == decision.mode
+                    )
+                )
+            else:
+                retention_is_current = (
+                    record.file_drive_url is None
+                    and record.content_mode == decision.mode
+                    and record.body_text == decision.body_text
+                )
         else:
             retention_is_current = record.file_drive_url is None and (
                 record.content_mode is None
@@ -186,11 +204,26 @@ def process_record(
             repository.save_record(final)
             return ProcessOutcome(final)
 
-        analysis = analyze_text(
-            normalized_text,
-            model_client=model_client,
-            max_text_chars=worker_config.max_text_chars,
-        )
+        if is_image_input:
+            ocr_result = model_client.analyze_ocr(normalized_text)
+            analysis = ocr_result.analysis
+            decision = decide_retention(
+                input_kind=selected_input.kind,
+                content_type=extracted.content_type,
+                text=normalized_text,
+                body_text=ocr_result.reconstructed_text,
+            )
+            current = replace(
+                current,
+                body_text=decision.body_text,
+                content_mode=decision.mode,
+            )
+        else:
+            analysis = analyze_text(
+                normalized_text,
+                model_client=model_client,
+                max_text_chars=worker_config.max_text_chars,
+            )
         final = replace(
             current,
             title=analysis.title_zh,

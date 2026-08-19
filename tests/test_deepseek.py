@@ -7,9 +7,14 @@ from urllib.error import HTTPError, URLError
 import pytest
 
 from knowledge_worker.config import WorkerConfig
-from knowledge_worker.domain import AnalysisResult
+from knowledge_worker.domain import AnalysisResult, OcrProcessingResult
 from knowledge_worker.errors import PermanentProcessingError, RetryableProcessingError
-from knowledge_worker.deepseek import DeepSeekClient, NullModelClient, parse_analysis_response
+from knowledge_worker.deepseek import (
+    DeepSeekClient,
+    NullModelClient,
+    parse_analysis_response,
+    parse_ocr_processing_response,
+)
 
 
 def make_config(**overrides: object) -> WorkerConfig:
@@ -68,7 +73,6 @@ def test_parse_analysis_response_converts_json_lists_to_tuples() -> None:
             ensure_ascii=False,
         )
     )
-
     assert result == AnalysisResult(
         title_zh="自动标题",
         summary_zh="摘要",
@@ -77,6 +81,70 @@ def test_parse_analysis_response_converts_json_lists_to_tuples() -> None:
         follow_up_items_zh=(),
         limitations_zh="限制",
     )
+
+
+def test_parse_ocr_processing_response_returns_reconstructed_text_and_analysis() -> None:
+    result = parse_ocr_processing_response(
+        json.dumps(
+            {
+                "reconstructed_text": "标题\n\n第一项\n第二项",
+                "title_zh": "自动标题",
+                "summary_zh": "摘要",
+                "key_points_zh": ["要点一"],
+                "topic_tags_zh": ["主题"],
+                "follow_up_items_zh": ["后续"],
+                "limitations_zh": "限制",
+            },
+            ensure_ascii=False,
+        )
+    )
+
+    assert result == OcrProcessingResult(
+        reconstructed_text="标题\n\n第一项\n第二项",
+        analysis=AnalysisResult(
+            title_zh="自动标题",
+            summary_zh="摘要",
+            key_points_zh=("要点一",),
+            topic_tags_zh=("主题",),
+            follow_up_items_zh=("后续",),
+            limitations_zh="限制",
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        json.dumps(
+            {
+                "reconstructed_text": "正文",
+                "title_zh": "标题",
+                "summary_zh": "摘要",
+                "key_points_zh": [],
+                "topic_tags_zh": [],
+                "follow_up_items_zh": [],
+                "limitations_zh": "",
+                "extra": "not allowed",
+            },
+            ensure_ascii=False,
+        ),
+        json.dumps(
+            {
+                "reconstructed_text": "   ",
+                "title_zh": "标题",
+                "summary_zh": "摘要",
+                "key_points_zh": [],
+                "topic_tags_zh": [],
+                "follow_up_items_zh": [],
+                "limitations_zh": "",
+            },
+            ensure_ascii=False,
+        ),
+    ],
+)
+def test_parse_ocr_processing_response_rejects_an_invalid_contract(payload: str) -> None:
+    with pytest.raises(RetryableProcessingError):
+        parse_ocr_processing_response(payload)
 
 
 @pytest.mark.parametrize(
@@ -202,6 +270,38 @@ def test_deepseek_client_uses_configured_request_payload_headers_and_timeout() -
         ],
         "response_format": {"type": "json_object"},
     }
+
+
+def test_deepseek_client_returns_ocr_reconstruction_and_analysis_in_one_request() -> None:
+    opener = FakeOpener(
+        response=model_response(
+            json.dumps(
+                {
+                    "reconstructed_text": "会议纪要\n\n- 确认范围",
+                    "title_zh": "会议纪要",
+                    "summary_zh": "项目范围已确认。",
+                    "key_points_zh": ["确认范围"],
+                    "topic_tags_zh": ["项目"],
+                    "follow_up_items_zh": ["安排开发"],
+                    "limitations_zh": "原图局部模糊。",
+                },
+                ensure_ascii=False,
+            )
+        )
+    )
+    client = DeepSeekClient(make_config(), opener=opener)
+
+    result = client.analyze_ocr("会议纪要\n确认范围")
+
+    assert result.reconstructed_text == "会议纪要\n\n- 确认范围"
+    assert result.analysis.title_zh == "会议纪要"
+    assert result.analysis.key_points_zh == ("确认范围",)
+    assert len(opener.requests) == 1
+    request, _ = opener.requests[0]
+    payload = json.loads(request.data.decode("utf-8"))
+    assert payload["messages"][1] == {"role": "user", "content": "会议纪要\n确认范围"}
+    assert "保真重建" in payload["messages"][0]["content"]
+    assert payload["response_format"] == {"type": "json_object"}
 
 
 @pytest.mark.parametrize(

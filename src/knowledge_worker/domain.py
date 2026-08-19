@@ -73,6 +73,14 @@ class AnalysisResult:
 
 
 @dataclass(frozen=True, slots=True)
+class OcrProcessingResult:
+    """A faithful OCR reconstruction paired with its structured AI analysis."""
+
+    reconstructed_text: str
+    analysis: AnalysisResult
+
+
+@dataclass(frozen=True, slots=True)
 class KnowledgeRecord:
     """A Base record spanning input, queue, extraction, and result metadata."""
 

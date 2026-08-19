@@ -35,3 +35,21 @@ def test_image_attachment_uses_text_threshold() -> None:
     )
 
     assert decision.mode is ContentMode.FULL_TEXT
+
+
+def test_image_retention_uses_raw_ocr_length_but_keeps_reconstructed_text() -> None:
+    short = decide_retention(
+        input_kind="attachment",
+        content_type="image",
+        text="原始\nOCR 文本",
+        body_text="原始 OCR 文本",
+    )
+    long = decide_retention(
+        input_kind="attachment",
+        content_type="image",
+        text="原" * 1501,
+        body_text="整理后很短",
+    )
+
+    assert short == RetentionDecision(ContentMode.FULL_TEXT, "原始 OCR 文本", False)
+    assert long == RetentionDecision(ContentMode.SUMMARY_ONLY, None, False)

@@ -6,7 +6,13 @@ import pytest
 
 from knowledge_worker.config import WorkerConfig
 from knowledge_worker.content import content_hash
-from knowledge_worker.domain import AnalysisResult, AttachmentRef, KnowledgeRecord, Status
+from knowledge_worker.domain import (
+    AnalysisResult,
+    AttachmentRef,
+    KnowledgeRecord,
+    OcrProcessingResult,
+    Status,
+)
 from knowledge_worker.errors import PermanentProcessingError, RetryableProcessingError
 from knowledge_worker.extractors import ExtractedContent
 from knowledge_worker.processor import process_record
@@ -77,6 +83,8 @@ class FakeModel:
         self._error = error
         self.calls = 0
         self.inputs: list[str] = []
+        self.ocr_calls = 0
+        self.ocr_inputs: list[str] = []
 
     def analyze(self, text: str) -> AnalysisResult:
         self.calls += 1
@@ -84,6 +92,29 @@ class FakeModel:
         if self._error is not None:
             raise self._error
         return self._result
+
+    def analyze_ocr(self, raw_text: str) -> OcrProcessingResult:
+        self.ocr_calls += 1
+        self.ocr_inputs.append(raw_text)
+        if self._error is not None:
+            raise self._error
+        return OcrProcessingResult(reconstructed_text=raw_text, analysis=self._result)
+
+
+class FakeOcrModel:
+    def __init__(self, result: AnalysisResult) -> None:
+        self.result = result
+        self.ocr_inputs: list[str] = []
+
+    def analyze(self, text: str) -> AnalysisResult:
+        raise AssertionError(f"image input must use analyze_ocr, got {text!r}")
+
+    def analyze_ocr(self, raw_text: str):
+        self.ocr_inputs.append(raw_text)
+        return OcrProcessingResult(
+            reconstructed_text="图片会议纪要\n\n- 确认范围",
+            analysis=self.result,
+        )
 
 
 class FakeArchive:
@@ -265,6 +296,158 @@ def test_ai_disabled_record_is_titled_and_never_calls_model(
     assert saved.text_excerpt == "摘录"
 
 
+def test_image_record_keeps_reconstruction_but_hashes_and_counts_raw_ocr(
+    fake_repo: FakeRepository,
+    fake_clock: FakeClock,
+    worker_config: WorkerConfig,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    raw_ocr = "图片会议纪要\n确认范围"
+    _patch_extract(monkeypatch, text=raw_ocr, content_type="image", title_hint="scan")
+    model = FakeOcrModel(
+        AnalysisResult(
+            title_zh="会议纪要",
+            summary_zh="范围已经确认。",
+            key_points_zh=("确认范围",),
+            topic_tags_zh=("项目",),
+            follow_up_items_zh=("安排开发",),
+            limitations_zh="",
+        )
+    )
+    record = KnowledgeRecord(
+        id="rec_image",
+        attachment=AttachmentRef(name="scan.png", file_token="file_image"),
+        allow_ai=True,
+        status=Status.PENDING,
+    )
+
+    outcome = process_record(
+        record,
+        fake_repo,
+        model,
+        config=worker_config,
+        clock=fake_clock,
+    )
+
+    assert outcome.status is Status.COMPLETED
+    assert model.ocr_inputs == [raw_ocr]
+    saved = fake_repo.saved_records[-1]
+    assert saved.body_text == "图片会议纪要\n\n- 确认范围"
+    assert saved.content_hash == content_hash(raw_ocr)
+    assert saved.extracted_char_count == len(raw_ocr)
+
+
+def test_long_image_ocr_does_not_keep_even_a_short_reconstruction(
+    fake_repo: FakeRepository,
+    fake_clock: FakeClock,
+    worker_config: WorkerConfig,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    raw_ocr = "原" * 1501
+    _patch_extract(monkeypatch, text=raw_ocr, content_type="image")
+    model = FakeOcrModel(AnalysisResult(title_zh="长图", summary_zh="摘要"))
+    record = KnowledgeRecord(
+        id="rec_long_image",
+        attachment=AttachmentRef(name="long.png", file_token="file_long"),
+        allow_ai=True,
+        status=Status.PENDING,
+    )
+
+    outcome = process_record(
+        record, fake_repo, model, config=worker_config, clock=fake_clock
+    )
+
+    assert outcome.status is Status.COMPLETED
+    assert outcome.record.content_mode is ContentMode.SUMMARY_ONLY
+    assert outcome.record.body_text is None
+    assert outcome.record.extracted_char_count == len(raw_ocr)
+
+
+def test_ai_disabled_image_never_calls_model_or_saves_raw_ocr(
+    fake_repo: FakeRepository,
+    fake_model: FakeModel,
+    fake_clock: FakeClock,
+    worker_config: WorkerConfig,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    raw_ocr = "私有 OCR 原文"
+    _patch_extract(monkeypatch, text=raw_ocr, content_type="image")
+    record = KnowledgeRecord(
+        id="rec_skipped_image",
+        attachment=AttachmentRef(name="skip.png", file_token="file_skip"),
+        allow_ai=False,
+        status=Status.PENDING,
+    )
+
+    outcome = process_record(
+        record, fake_repo, fake_model, config=worker_config, clock=fake_clock
+    )
+
+    assert outcome.status is Status.AI_SKIPPED
+    assert fake_model.calls == 0
+    assert fake_model.ocr_calls == 0
+    assert outcome.record.body_text is None
+
+
+def test_image_reconstruction_failure_retries_without_saving_raw_ocr(
+    fake_repo: FakeRepository,
+    fake_clock: FakeClock,
+    worker_config: WorkerConfig,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    raw_ocr = "不能公开的 OCR 原文"
+    _patch_extract(monkeypatch, text=raw_ocr, content_type="image")
+    model = FakeModel(error=RetryableProcessingError("temporary model outage"))
+    record = KnowledgeRecord(
+        id="rec_failed_image",
+        attachment=AttachmentRef(name="failed.png", file_token="file_failed"),
+        allow_ai=True,
+        status=Status.PENDING,
+    )
+
+    outcome = process_record(
+        record, fake_repo, model, config=worker_config, clock=fake_clock
+    )
+
+    assert outcome.status is Status.RETRY_WAITING
+    assert model.ocr_calls == 1
+    assert outcome.record.body_text is None
+    assert raw_ocr not in (outcome.record.error or "")
+
+
+def test_old_completed_image_reprocesses_under_the_new_schema_version(
+    fake_repo: FakeRepository,
+    fake_clock: FakeClock,
+    worker_config: WorkerConfig,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    raw_ocr = "旧图 OCR"
+    _patch_extract(monkeypatch, text=raw_ocr, content_type="image")
+    model = FakeOcrModel(AnalysisResult(title_zh="新标题", summary_zh="摘要"))
+    record = KnowledgeRecord(
+        id="rec_old_image",
+        attachment=AttachmentRef(name="old.png", file_token="file_old"),
+        allow_ai=True,
+        status=Status.COMPLETED,
+        content_hash=content_hash(raw_ocr),
+        analysis_schema_version="v1",
+        content_mode=ContentMode.FULL_TEXT,
+        body_text="旧 OCR 正文",
+    )
+
+    outcome = process_record(
+        record,
+        fake_repo,
+        model,
+        config=replace(worker_config, analysis_schema_version="v2"),
+        clock=fake_clock,
+    )
+
+    assert outcome.skipped_duplicate is False
+    assert model.ocr_inputs == [raw_ocr]
+    assert outcome.record.analysis_schema_version == "v2"
+
+
 def test_same_content_and_schema_is_idempotent(
     fake_repo: FakeRepository,
     fake_model: FakeModel,
@@ -337,16 +520,18 @@ def test_duplicate_old_file_link_record_is_migrated_to_v1_summary_only(
 
 
 @pytest.mark.parametrize(
-    ("content_type", "expected_mode", "expected_body"),
+    ("content_type", "expected_mode", "expected_body", "expected_analysis_calls", "expected_ocr_calls"),
     [
-        ("pdf", ContentMode.SUMMARY_ONLY, None),
-        ("image", ContentMode.FULL_TEXT, "附件内容需要重新判断"),
+        ("pdf", ContentMode.SUMMARY_ONLY, None, 1, 0),
+        ("image", ContentMode.FULL_TEXT, "附件内容需要重新判断", 0, 1),
     ],
 )
 def test_attachment_without_content_mode_is_not_duplicate_short_circuited(
     content_type: str,
     expected_mode: ContentMode,
     expected_body: str | None,
+    expected_analysis_calls: int,
+    expected_ocr_calls: int,
     fake_repo: FakeRepository,
     fake_model: FakeModel,
     fake_clock: FakeClock,
@@ -377,7 +562,8 @@ def test_attachment_without_content_mode_is_not_duplicate_short_circuited(
 
     assert outcome.status is Status.COMPLETED
     assert outcome.skipped_duplicate is False
-    assert fake_model.calls == 1
+    assert fake_model.calls == expected_analysis_calls
+    assert fake_model.ocr_calls == expected_ocr_calls
     assert outcome.record.attachment == attachment
     assert outcome.record.file_drive_url is None
     assert outcome.record.content_mode is expected_mode

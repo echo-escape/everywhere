@@ -4,6 +4,14 @@
 
 工作目录：`/home/escape/Code/everywhere`
 
+## OCR 整理正文迭代（未提交，2026-08-19）
+
+本工作区新增了图片 OCR 的 LLM 保真重建合同：`ModelClient.analyze_ocr(raw_text)` 在一次 DeepSeek 请求中返回 `reconstructed_text` 与既有六字段分析。图片短正文写入整理正文；原始 OCR 始终用于内容哈希、提取字符数和 1500 字阈值。长 OCR、AI 关闭或模型失败都不会把原始 OCR 写入 `正文` 或公开快照；模型失败沿用 `Retry waiting`/`Failed`。
+
+默认 `WORKER_ANALYSIS_SCHEMA_VERSION` 已提升为 `v2`，使采用旧合同完成的图片可重新处理。定向回归覆盖严格七键 JSON、单请求、原始长度与整理正文分离、长 OCR、AI 关闭、重试和旧版幂等重处理。
+
+已对唯一获授权图片记录 `recvsDghPUn3sE` 完成受控真实验收：使用 typed Base 附件下载、Tesseract OCR、一次 DeepSeek 图片请求和 Base 写回/读回。最终记录为 `Completed`、`内容保留模式=full_text`、`分析结构版本=v2`，附件仍在，`正文` 149 字而原始提取字符数为 146，摘要、3 个关键观点、3 个主题标签和 3 个后续项均存在；未公开原始 OCR，未提交、未推送。初次直接处理器调用因漏传附件下载适配器短暂写入 `Needs input`，已使用同一条记录清除错误并按正式适配器组合重跑成功。
+
 ## V1.2 Base 附件与真实 OCR/AI 验收（2026-08-19）
 
 当前规范分支为 `codex/v1.2-content-retention`，最新提交已将 Base 记录读写和附件下载统一到 typed `lark-cli base` 命令：附件使用 `+record-download-attachment`，记录使用 `+record-list`、`+record-get`、`+record-upsert`。普通记录更新会省略 `附件` 字段，避免把附件错误当作普通 CellValue 回写。

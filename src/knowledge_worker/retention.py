@@ -28,9 +28,17 @@ def decide_retention(
     input_kind: Literal["excerpt", "attachment", "link"],
     content_type: str,
     text: str,
+    body_text: str | None = None,
 ) -> RetentionDecision:
     if input_kind == "attachment" and content_type != "image":
         return RetentionDecision(ContentMode.SUMMARY_ONLY, None, False)
     if len(text) <= FULL_TEXT_LIMIT:
-        return RetentionDecision(ContentMode.FULL_TEXT, text, False)
+        retained_text = (
+            body_text if input_kind == "attachment" and content_type == "image" else text
+        )
+        return RetentionDecision(
+            ContentMode.FULL_TEXT,
+            retained_text,
+            False,
+        )
     return RetentionDecision(ContentMode.SUMMARY_ONLY, None, False)

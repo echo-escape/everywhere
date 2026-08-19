@@ -46,7 +46,7 @@ def test_config_defaults_are_batch_safe(monkeypatch: pytest.MonkeyPatch) -> None
     assert config.max_retries == 3
     assert config.stale_lock_minutes == 30
     assert config.max_text_chars == 30000
-    assert config.analysis_schema_version == "v1"
+    assert config.analysis_schema_version == "v2"
     assert config.deepseek_model == "deepseek-chat"
     assert config.request_timeout_seconds == 60
     assert config.temp_dir == ".tmp/knowledge-worker"

@@ -130,7 +130,7 @@
 | `WORKER_MAX_RETRIES` | `3` | 否 | 遇到临时错误时的最大重试次数。 |
 | `WORKER_STALE_LOCK_MINUTES` | `30` | 否 | 判定超时死锁的时间阈值（分钟）。若处于 `Processing` 状态超过该时间，会被重新抢占。 |
 | `WORKER_MAX_TEXT_CHARS` | `30000` | 否 | 输入文本发送给 AI 之前的硬切分最大字符数上限。 |
-| `WORKER_ANALYSIS_SCHEMA_VERSION` | `v1` | 否 | 分析结果的结构版本号，用于幂等变更判断。 |
+| `WORKER_ANALYSIS_SCHEMA_VERSION` | `v2` | 否 | 分析结果的结构版本号，用于幂等变更判断。`v2` 为图片增加整理正文合同，因此旧版已完成图片会重处理一次。 |
 | `WORKER_TEMP_DIR` | `.tmp/knowledge-worker` | 否 | 临时下载附件与提取解压文件的本地缓存目录。 |
 | `WORKER_REQUEST_TIMEOUT_SECONDS` | `60` | 否 | HTTP 请求（如 DeepSeek API 或网页抓取）的超时秒数。 |
 | `SITE_PUBLISH_ENABLED` | `false` | 否 | 是否在正常 `--once` 后自动发布公开知识站；默认关闭。 |
@@ -513,7 +513,9 @@ uv run --all-extras knowledge-worker --once --dry-run --skip-publish
 ./scripts/knowledge-worker-once.sh --skip-publish --batch-limit 1
 ```
 
-真实处理的单条记录会经历：读取 `Pending`/到期重试记录 → claim → 下载附件或读取链接/摘录 → PDF/Office 解析或中文 OCR → DeepSeek 结构化分析 → typed `record-upsert` 写回 → typed `record-get` 读回确认 → 清理临时文件。
+真实处理的单条记录会经历：读取 `Pending`/到期重试记录 → claim → 下载附件或读取链接/摘录 → PDF/Office 解析或中文 OCR → DeepSeek 结构化分析 → typed `record-upsert` 写回 → typed `record-get` 读回确认 → 清理临时文件。图片路径会在**一次** DeepSeek 请求中同时获得整理正文和六字段分析；Tesseract 原始 OCR 仅用于哈希、字符数和 1500 字阈值。原始 OCR 不写入公开快照、Git 或日志。
+
+对图片记录，读回时还应确认：原始 OCR 不超过 1500 字才有 `正文`，且该字段是整理正文而非 Tesseract 直接输出；原始 OCR 超过 1500 字时 `正文` 必须为空。整理失败会进入 `Retry waiting` 或 `Failed`，不得以原始 OCR 作为降级公开内容。关闭 `允许 AI 分析` 的图片保持 `AI skipped`，不调用模型且不进入公开站。
 
 运行摘要中的 `completed=1`、`failed=0` 只表示 worker 这一批成功；还应在 Base 中确认目标记录的 `状态=Completed`、`错误信息` 为空、附件仍存在，并检查 `中文摘要`、`关键观点`、`主题标签` 和 `待办/后续研究` 已写入。不要把进程退出码 0 当作唯一验收证据。
 
