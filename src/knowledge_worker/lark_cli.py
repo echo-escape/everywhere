@@ -6,6 +6,7 @@ import json
 import os
 import re
 import subprocess
+import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -55,6 +56,15 @@ _MISSING_OR_INVALID_SOURCE_HINTS = (
     "file not found",
     "404",
 )
+_TRANSPORT_ERROR_HINTS = (
+    "eof",
+    "timeout",
+    "timed out",
+    "connection reset",
+    "connection refused",
+    "network",
+)
+_CLI_RETRY_DELAYS_SECONDS = (0.25, 1.0)
 
 _MARKDOWN_HTTP_LINK = re.compile(
     r"^\[[^\]]*\]\((https?://[^\s)]+)\)$",
@@ -168,11 +178,13 @@ class LarkCliRepository:
         app_token: str,
         table_id: str,
         runner: Runner | None = None,
+        sleeper: Callable[[float], None] | None = None,
     ) -> None:
         self._app_id = app_id.strip()
         self._app_token = app_token.strip()
         self._table_id = table_id.strip()
         self._runner = runner or _default_runner
+        self._sleeper = sleeper or time.sleep
 
     def list_due_records(self, *, now: datetime, limit: int) -> Sequence[KnowledgeRecord]:
         records = self.list_pending(limit=limit, include_processing=True)
@@ -352,7 +364,9 @@ class LarkCliRepository:
         ]
         try:
             destination.parent.mkdir(parents=True, exist_ok=True)
-            response = self._runner(args, {"LARK_APP_TOKEN": self._app_token}, None)
+            response = self._run_with_cli_retry(
+                args, {"LARK_APP_TOKEN": self._app_token}, None
+            )
             del response
             if not destination.is_file():
                 raise RetryableProcessingError(
@@ -376,15 +390,34 @@ class LarkCliRepository:
             self._table_id,
             *arguments,
         ]
-        try:
-            return self._runner(args, {"LARK_APP_TOKEN": self._app_token}, None)
-        except Exception as exc:
-            raise self._classify_cli_failure(exc) from None
+        return self._run_with_cli_retry(
+            args, {"LARK_APP_TOKEN": self._app_token}, None
+        )
+
+    def _run_with_cli_retry(
+        self,
+        args: list[str],
+        env: dict[str, str],
+        payload: dict[str, object] | None,
+    ) -> object:
+        for attempt in range(len(_CLI_RETRY_DELAYS_SECONDS) + 1):
+            try:
+                return self._runner(args, env, payload)
+            except Exception as exc:
+                classified = self._classify_cli_failure(exc)
+                if not isinstance(classified, RetryableProcessingError):
+                    raise classified from None
+                if attempt == len(_CLI_RETRY_DELAYS_SECONDS):
+                    raise classified from None
+                self._sleeper(_CLI_RETRY_DELAYS_SECONDS[attempt])
+        raise AssertionError("CLI retry loop returned without a result")
 
     def _classify_cli_failure(self, exc: Exception) -> Exception:
         message = str(exc).casefold()
         if any(hint in message for hint in _MISSING_OR_INVALID_SOURCE_HINTS):
             return PermanentProcessingError("lark-cli reported a missing or invalid source")
+        if any(hint in message for hint in _TRANSPORT_ERROR_HINTS):
+            return RetryableProcessingError("lark-cli transport failure")
         return RetryableProcessingError("lark-cli command failed")
 
 

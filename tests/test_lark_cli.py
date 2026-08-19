@@ -211,6 +211,37 @@ def test_list_pending_uses_limit_and_parses_records() -> None:
     assert app_token not in calls[0][0]
 
 
+def test_list_pending_recovers_from_transient_cli_transport_eof() -> None:
+    attempts = 0
+
+    def runner(args: list[str], env: dict[str, str], payload: dict[str, object] | None):
+        nonlocal attempts
+        del args, env, payload
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError(
+                'API call failed: Get "https://open.feishu.cn/open-apis/...": EOF'
+            )
+        return {
+            "items": [
+                {"record_id": "rec_1", "fields": {"状态": "Pending"}},
+            ]
+        }
+
+    repo = LarkCliRepository(
+        app_id="app_id",
+        app_token="secret-app-token",
+        table_id="tbl",
+        runner=runner,
+        sleeper=lambda delay: None,
+    )
+
+    records = repo.list_pending(limit=1)
+
+    assert [record.id for record in records] == ["rec_1"]
+    assert attempts == 2
+
+
 def test_list_pending_follows_page_tokens_until_it_finds_eligible_records() -> None:
     payloads: list[dict[str, object] | None] = []
 
@@ -335,6 +366,25 @@ def test_cli_failure_does_not_expose_token_in_error() -> None:
 
     assert app_token not in str(exc_info.value)
     assert exc_info.value.__cause__ is None
+
+
+def test_cli_transport_failure_keeps_a_safe_reason() -> None:
+    def runner(args: list[str], env: dict[str, str], payload: dict[str, object] | None):
+        del args, env, payload
+        raise RuntimeError(
+            'API call failed: Get "https://open.feishu.cn/open-apis/...": EOF'
+        )
+
+    repo = LarkCliRepository(
+        app_id="app_id",
+        app_token="secret-app-token",
+        table_id="tbl",
+        runner=runner,
+        sleeper=lambda delay: None,
+    )
+
+    with pytest.raises(RetryableProcessingError, match="transport failure"):
+        repo.update("rec_1", {"状态": "Failed"})
 
 
 def test_claim_updates_processing_fields() -> None:
