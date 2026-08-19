@@ -67,10 +67,19 @@ Knowledge Worker 将这些步骤串成一条可恢复的处理流水线：飞书
 
 要求 Python 3.11 或更高版本，并准备好本机已授权的 `lark-cli`。
 
+完整的“安装 → 授权 → dry-run → 真实处理 → Base 读回验收 → 发布”流程见[操作手册第 6 节](docs/OPERATIONS_MANUAL.md#6-运行与部署操作流程)。
+
 ```bash
 uv sync --all-extras
 cp .env.example .env
 # 编辑 .env，填入 Lark 和 DeepSeek 配置
+```
+
+确认 CLI 已安装并已授权：
+
+```bash
+lark-cli --version
+lark-cli auth status --json --verify
 ```
 
 先执行只读预览，不会 claim、调用模型或写回 Base：
@@ -79,7 +88,7 @@ cp .env.example .env
 set -a
 source .env
 set +a
-uv run knowledge-worker --once --dry-run
+uv run --all-extras knowledge-worker --once --dry-run --skip-publish
 ```
 
 确认配置和待处理记录无误后，执行一批真实任务：

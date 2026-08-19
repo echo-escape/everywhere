@@ -243,8 +243,26 @@ Knowledge Worker 使用飞书官方/自定义的 `lark-cli` 命令行适配器�
 
 ### 4.1 前置条件与 `lark-cli` 安装登录
 
-1. **环境检查**：在终端运行 `lark-cli --help`，确认系统已正确安装 `lark-cli` 工具。
-2. **登录认证**：运行 `lark-cli` 的登录命令（例如 `lark-cli login` 或配置相关凭据），确保本机终端具备访问飞书 OpenAPI 的权限。
+1. **环境检查**：
+   ```bash
+   command -v lark-cli
+   lark-cli --version
+   ```
+2. **检查当前身份和授权**：
+   ```bash
+   lark-cli auth status --json --verify
+   ```
+3. **首次配置**：如果本机还没有 CLI 配置，先运行：
+   ```bash
+   lark-cli config init --new
+   ```
+4. **用户授权**：如果 `auth status` 显示未授权，按业务域发起用户授权：
+   ```bash
+   lark-cli auth login --domain all --no-wait --json
+   ```
+   在浏览器完成授权后，再次运行 `lark-cli auth status --json --verify` 确认 `user` 身份为已验证。
+
+本项目的真实 Base 操作固定使用 `--as user`。不要因为权限错误擅自切换成 bot；如果缺少 scope，应按 CLI 错误中的 `missing_scopes` 或 `console_url` 处理。
 
 ---
 
@@ -261,7 +279,7 @@ Knowledge Worker 使用飞书官方/自定义的 `lark-cli` 命令行适配器�
    URL 参数中 `table=` 后面的字符串（例：`tblOFbRZDYjHDgcr`）即为目标数据表的 **`LARK_TABLE_ID`**。
 
 3. **配置 `LARK_APP_TOKEN`**：
-   在 `.env` 中填入访问凭据 Token。通常飞书 Base Token 本身可同时作为操作 Token 或配置 API 凭据 Token：
+   在 `.env` 中填入项目使用的访问凭据 Token。该值只通过环境变量注入给 `lark-cli`，不要写进命令行参数、日志或 Git：
    ```env
    LARK_APP_ID=replace-with-lark-app-id
    LARK_APP_TOKEN=replace-with-lark-app-token
@@ -413,8 +431,18 @@ cp .env.example .env
 # 3. 编辑 .env，配置 LARK_* 及 DEEPSEEK_* 环境变量
 nano .env
 
-# 4. 安装完整处理依赖（包含 PDF/Office/OCR）
+# 4. 检查官方 lark-cli
+command -v lark-cli
+lark-cli --version
+
+# 5. 安装完整处理依赖（包含 PDF/Office/OCR）
 uv sync --all-extras
+```
+
+如果尚未完成 CLI 授权，按[第 4.1 节](#41-前置条件与-lark-cli-安装登录)完成 `config init` 和用户授权。图片 OCR 还需要 `eng.traineddata` 与 `chi_sim.traineddata`；检查：
+
+```bash
+TESSDATA_PREFIX=/home/escape/.local/share/tessdata tesseract --list-langs
 ```
 
 ---
@@ -458,7 +486,54 @@ uv run knowledge-worker --once --batch-limit 10
 ./scripts/knowledge-worker-once.sh --dry-run --batch-limit 5
 ```
 
-#### 5) 公开知识站发布
+#### 5) 完整端到端运行流程（推荐）
+
+按以下顺序执行，可以把“配置正确”和“真实写回成功”区分开：
+
+```bash
+# 1. 进入规范分支工作区
+cd /home/escape/Code/everywhere/.worktrees/codex-v1-2-content-retention
+
+# 2. 安装完整依赖并加载环境变量
+uv sync --all-extras
+set -a
+source .env
+set +a
+
+# 3. 检查 CLI 身份
+lark-cli auth status --json --verify
+
+# 4. 离线回归测试
+uv run --all-extras pytest -q
+
+# 5. 只读 dry-run：不 claim、不调用 DeepSeek、不写回 Base
+uv run --all-extras knowledge-worker --once --dry-run --skip-publish
+
+# 6. 真实处理一条记录，但暂不发布网站
+./scripts/knowledge-worker-once.sh --skip-publish --batch-limit 1
+```
+
+真实处理的单条记录会经历：读取 `Pending`/到期重试记录 → claim → 下载附件或读取链接/摘录 → PDF/Office 解析或中文 OCR → DeepSeek 结构化分析 → typed `record-upsert` 写回 → typed `record-get` 读回确认 → 清理临时文件。
+
+运行摘要中的 `completed=1`、`failed=0` 只表示 worker 这一批成功；还应在 Base 中确认目标记录的 `状态=Completed`、`错误信息` 为空、附件仍存在，并检查 `中文摘要`、`关键观点`、`主题标签` 和 `待办/后续研究` 已写入。不要把进程退出码 0 当作唯一验收证据。
+
+如果只想验证附件通道，可使用相对路径做临时下载探针：
+
+```bash
+mkdir -p .tmp/attachment-probe
+lark-cli base +record-download-attachment \
+  --base-token "$LARK_APP_ID" \
+  --table-id "$LARK_TABLE_ID" \
+  --record-id <record_id> \
+  --file-token <file_token> \
+  --output .tmp/attachment-probe/input.bin \
+  --overwrite --format json --as user
+file .tmp/attachment-probe/input.bin
+```
+
+探针只用于诊断，确认后应删除 `.tmp/attachment-probe`，不要把下载文件提交到 Git。
+
+#### 6) 公开知识站发布
 
 公开发布只读取 Base 的真实字段结构和记录，不参与 claim、AI 分析或 Base 写回。只有 `状态=Completed` 且 `公开展示` 的精确值为布尔 `true` 的记录会进入快照；缺少 `公开展示` 字段、候选记录缺少标题/摘要/时间或构建隐私扫描失败时，整次发布失败并保留最近一次成功状态。
 
@@ -483,7 +558,7 @@ uv run knowledge-worker --once --skip-publish
 KNOWLEDGE_SITE_DATA_FILE="$PWD/web/tests/fixtures/snapshot.json" pnpm --dir web test
 ```
 
-#### 6) GitHub 快照发布（推荐）
+#### 7) GitHub 快照发布（推荐）
 
 当 Vercel 项目已连接 GitHub 后，使用仓库脚本同步 Base 的公开数据。脚本只保存公开字段白名单生成的快照，不保存原始摘录、附件、记录 ID 或凭据。
 
