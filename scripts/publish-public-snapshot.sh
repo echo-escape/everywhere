@@ -49,6 +49,6 @@ if [[ "$dry_run" == true ]]; then
 fi
 
 git add -- "$snapshot_path"
-git commit --only -- "$snapshot_path" -m "chore: update public knowledge snapshot"
+git commit --only -m "chore: update public knowledge snapshot" -- "$snapshot_path"
 git push origin "$branch"
 printf 'published public snapshot on branch %s\n' "$branch"
