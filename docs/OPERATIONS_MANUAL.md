@@ -552,6 +552,47 @@ uv run knowledge-worker --once --skip-publish
 
 正常 `--once` 在批处理成功（即使本批为空）后会自动发布，除非显式指定 `--skip-publish`。`--once` 与 `--publish-site` 互斥。批处理/配置错误返回 1；批处理成功但公开导出、构建或部署失败返回 2。内容哈希未变化时跳过构建和部署。
 
+#### 发布的具体流程
+
+发布不是把整个 Base 直接暴露给 Vercel，而是经过一条脱敏链路：
+
+```text
+飞书 Base
+  → 只筛选 状态=Completed 且 公开展示=true
+  → 字段白名单与 URL/隐私校验
+  → 生成 web/data/public-snapshot.json
+  → Astro 构建 web/dist/
+  → 隐私扫描构建产物
+  → Vercel 部署
+```
+
+有两种发布方式：
+
+1. **直接部署**：`knowledge-worker --publish-site` 会读取 Base、生成快照、构建 `web/` 并直接调用 Vercel CLI 生产部署；适合已经确认配置且需要立即发布。
+2. **GitHub 驱动部署**：`scripts/publish-public-snapshot.sh` 只生成公开快照、运行测试和构建，然后提交 `web/data/public-snapshot.json` 并推送当前分支；Vercel 监听 GitHub 的 `main` 分支后自动构建。功能分支上的推送通常只产生预览，不会更新生产站，生产发布必须合并到 `main`。
+
+推荐的生产发布顺序：
+
+```bash
+# 在待发布分支先做只读检查
+uv run --all-extras knowledge-worker --publish-site --dry-run
+
+# 确认 public_records、changed 和字段校验结果
+# 合并到 main 后，再由 main 触发生产发布
+git switch main
+git pull --ff-only origin main
+./scripts/publish-public-snapshot.sh
+```
+
+发布完成后检查：
+
+- `web/data/public-snapshot.json` 的内容哈希是否变化；
+- Vercel 构建是否成功；
+- 站点匿名访问是否正常；
+- 公开页面中没有摘录、附件、Base 记录 ID、错误信息或凭据。
+
+如果 `changed=false`，说明公开内容没有变化，不会产生新的快照提交，也不需要重复部署。
+
 站点源码位于 `web/`，本地使用 fixture 构建可执行：
 
 ```bash

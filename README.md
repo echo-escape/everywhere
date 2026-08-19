@@ -116,6 +116,8 @@ pnpm --dir web test
 
 如果 Vercel 已连接 GitHub，可使用仓库快照发布脚本：它从 Base 读取公开记录，只更新 `web/data/public-snapshot.json`，内容未变化时不会提交；内容变化时提交并推送当前分支，由 Vercel 自动部署。
 
+发布链路是：`Base → 公开字段白名单 → web/data/public-snapshot.json → GitHub main → Vercel 构建 web/ → 生产站`。功能分支上的快照只适合预览；要更新生产站，必须合并到 `main`。
+
 ```bash
 set -a; source .env; set +a
 ./scripts/publish-public-snapshot.sh --dry-run
