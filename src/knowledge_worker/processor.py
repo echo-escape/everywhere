@@ -27,6 +27,7 @@ from .ports import (
     Clock,
     FileArchive,
     KnowledgeRepository,
+    LinkReader,
     ModelClient,
 )
 from .retry import retry_delay_seconds
@@ -63,6 +64,7 @@ def process_record(
     clock: Clock | None = None,
     file_archive: FileArchive | None = None,
     attachment_downloader: AttachmentDownloader | None = None,
+    link_reader: LinkReader | None = None,
 ) -> ProcessOutcome:
     """Process one record and persist deterministic immutable state replacements."""
 
@@ -104,7 +106,7 @@ def process_record(
             )
 
         temp_dir = _record_temp_dir(worker_config.temp_dir, record.id)
-        if attachment_downloader is None:
+        if attachment_downloader is None and link_reader is None:
             extracted = extract_input(selected_input, temp_dir=temp_dir)
         else:
             extracted = extract_input(
@@ -112,6 +114,7 @@ def process_record(
                 temp_dir=temp_dir,
                 attachment_downloader=attachment_downloader,
                 attachment_record_id=record.id,
+                link_reader=link_reader,
             )
         cleanup_paths = extracted.cleanup_paths
         normalized_text = normalize_text(extracted.text)
@@ -119,6 +122,7 @@ def process_record(
             input_kind=selected_input.kind,
             content_type=extracted.content_type,
             text=normalized_text,
+            link_kind=extracted.link_kind,
         )
         is_image_input = (
             selected_input.kind == "attachment" and extracted.content_type == "image"

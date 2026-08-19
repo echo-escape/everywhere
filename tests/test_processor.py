@@ -15,6 +15,7 @@ from knowledge_worker.domain import (
 )
 from knowledge_worker.errors import PermanentProcessingError, RetryableProcessingError
 from knowledge_worker.extractors import ExtractedContent
+from knowledge_worker.link_routing import LinkKind, LinkReadResult, LinkResolution
 from knowledge_worker.processor import process_record
 from knowledge_worker.retention import ContentMode
 
@@ -163,6 +164,36 @@ class FakeAttachmentDownloader:
         return destination
 
 
+class FakeLinkReader:
+    def __init__(
+        self,
+        *,
+        kind: LinkKind = LinkKind.GITHUB_REPOSITORY,
+        text: str = "用途：构建智能体应用\n技术栈：Python",
+    ) -> None:
+        self.kind = kind
+        self.text = text
+        self.calls: list[str] = []
+
+    def read(self, original_url: str) -> LinkReadResult:
+        self.calls.append(original_url)
+        final_url = {
+            LinkKind.X: "https://x.com/example/status/123",
+            LinkKind.WECHAT: "https://mp.weixin.qq.com/s/article-token",
+        }.get(self.kind, "https://github.com/OpenAI/Agents/issues/42")
+        return LinkReadResult(
+            resolution=LinkResolution(
+                original_url=original_url,
+                final_url=final_url,
+                kind=self.kind,
+                github_repo="openai/agents" if self.kind is LinkKind.GITHUB_REPOSITORY else None,
+            ),
+            text=self.text,
+            content_type="github" if self.kind is LinkKind.GITHUB_REPOSITORY else "html",
+            title_hint="OpenAI Agents",
+        )
+
+
 class SymlinkDestinationDownloader:
     def __init__(self, source: Path) -> None:
         self.source = source
@@ -294,6 +325,66 @@ def test_ai_disabled_record_is_titled_and_never_calls_model(
     saved = fake_repo.saved_records[-1]
     assert saved.title == "手动标题"
     assert saved.text_excerpt == "摘录"
+
+
+def test_github_link_is_analyzed_from_evidence_but_never_retained_as_body(
+    fake_repo: FakeRepository,
+    fake_model: FakeModel,
+    fake_clock: FakeClock,
+    worker_config: WorkerConfig,
+):
+    reader = FakeLinkReader()
+    original_url = "https://short.example/github"
+    record = KnowledgeRecord(
+        id="rec_github",
+        original_link=original_url,
+        status=Status.PENDING,
+    )
+
+    outcome = process_record(
+        record,
+        fake_repo,
+        fake_model,
+        config=worker_config,
+        clock=fake_clock,
+        link_reader=reader,
+    )
+
+    assert outcome.status is Status.COMPLETED
+    assert reader.calls == [original_url]
+    model_input = "".join(fake_model.inputs)
+    assert "用途：构建智能体应用" in model_input
+    assert "技术栈：Python" in model_input
+    assert outcome.record.original_link == original_url
+    assert outcome.record.content_mode is ContentMode.SUMMARY_ONLY
+    assert outcome.record.body_text is None
+
+
+@pytest.mark.parametrize("kind", [LinkKind.X, LinkKind.WECHAT])
+def test_existing_content_link_routes_keep_short_body_retention(
+    kind: LinkKind,
+    fake_repo: FakeRepository,
+    fake_model: FakeModel,
+    fake_clock: FakeClock,
+    worker_config: WorkerConfig,
+):
+    reader = FakeLinkReader(kind=kind, text="短链接正文")
+    outcome = process_record(
+        KnowledgeRecord(
+            id=f"rec_{kind.value}",
+            original_link="https://short.example/content",
+            status=Status.PENDING,
+        ),
+        fake_repo,
+        fake_model,
+        config=worker_config,
+        clock=fake_clock,
+        link_reader=reader,
+    )
+
+    assert outcome.status is Status.COMPLETED
+    assert outcome.record.content_mode is ContentMode.FULL_TEXT
+    assert outcome.record.body_text == "短链接正文"
 
 
 def test_image_record_keeps_reconstruction_but_hashes_and_counts_raw_ocr(

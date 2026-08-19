@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass
 from html.parser import HTMLParser
@@ -18,11 +19,13 @@ from knowledge_worker.errors import (
     PermanentProcessingError,
     RetryableProcessingError,
 )
-from knowledge_worker.ports import AttachmentDownloader
+from knowledge_worker.link_routing import LinkReadResult, LinkKind, classify_link
+from knowledge_worker.ports import AttachmentDownloader, LinkReader
 
 
 _TEXT_SUFFIXES = {".txt", ".md", ".rst", ".log", ".csv", ".tsv"}
 _IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".gif", ".webp"}
+LINK_EVIDENCE_MAX_CHARS = 12000
 _BLOCK_TAGS = {
     "address",
     "article",
@@ -63,6 +66,7 @@ class ExtractedContent:
     content_type: str
     title_hint: str | None
     cleanup_paths: tuple[Path, ...] = ()
+    link_kind: LinkKind | None = None
 
 
 class _VisibleHtmlParser(HTMLParser):
@@ -71,6 +75,7 @@ class _VisibleHtmlParser(HTMLParser):
         self._skip_depth = 0
         self._in_title = False
         self._title_parts: list[str] = []
+        self._description_parts: list[str] = []
         self._text_blocks: list[str] = []
         self._current_fragments: list[str] = []
 
@@ -84,11 +89,22 @@ class _VisibleHtmlParser(HTMLParser):
         self._flush_text_block()
         return normalize_text("\n".join(self._text_blocks)) if self._text_blocks else ""
 
+    @property
+    def description(self) -> str | None:
+        description = normalize_text(" ".join(self._description_parts)).strip()
+        return description or None
+
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        del attrs
         lowered = tag.casefold()
         if lowered == "title":
             self._in_title = True
+            return
+        if lowered == "meta":
+            attributes = {name.casefold(): value for name, value in attrs if value is not None}
+            marker = (attributes.get("name") or attributes.get("property") or "").casefold()
+            content = attributes.get("content", "").strip()
+            if marker in {"description", "og:description"} and content:
+                self._description_parts.append(content)
             return
         if lowered in {"head", "script", "style"}:
             self._skip_depth += 1
@@ -128,6 +144,7 @@ def extract_input(
     temp_dir: str | Path,
     attachment_downloader: AttachmentDownloader | None = None,
     attachment_record_id: str | None = None,
+    link_reader: LinkReader | None = None,
 ) -> ExtractedContent:
     """Extract normalized text and lightweight metadata from one selected input."""
     working_dir = Path(temp_dir)
@@ -145,7 +162,14 @@ def extract_input(
     if selected_input.kind == "link":
         if not isinstance(selected_input.value, str):
             raise NeedsInputError("link input is invalid")
-        return _extract_link(selected_input.value)
+        read_result = (link_reader or _default_link_reader).read(selected_input.value)
+        return _ensure_text(
+            text=read_result.text,
+            content_type=read_result.content_type,
+            title_hint=read_result.title_hint,
+            cleanup_paths=(),
+            link_kind=read_result.resolution.kind,
+        )
 
     if selected_input.kind == "attachment":
         if not isinstance(selected_input.value, AttachmentRef):
@@ -161,13 +185,23 @@ def extract_input(
 
 
 def _extract_link(link: str) -> ExtractedContent:
+    payload, content_type, _ = _fetch_link(link)
+    return _extract_link_payload(payload, content_type)
+
+
+def _fetch_link(link: str) -> tuple[bytes, str, str]:
     try:
         with urlopen(link, timeout=30) as response:
             payload = response.read()
             content_type = response.headers.get_content_type()
+            geturl = getattr(response, "geturl", None)
+            final_url = geturl() if callable(geturl) else link
     except (URLError, OSError, ValueError) as exc:
         raise RetryableProcessingError("failed to fetch link source") from exc
+    return payload, content_type, final_url
 
+
+def _extract_link_payload(payload: bytes, content_type: str) -> ExtractedContent:
     if content_type == "text/html":
         return _extract_html_bytes(payload)
     if content_type.startswith("text/"):
@@ -178,6 +212,85 @@ def _extract_link(link: str) -> ExtractedContent:
             cleanup_paths=(),
         )
     raise NeedsInputError(f"unsupported link content type: {content_type}")
+
+
+class _DefaultLinkReader:
+    def read(self, original_url: str) -> LinkReadResult:
+        payload, content_type, final_url = _fetch_link(original_url)
+        extracted = _extract_link_payload(payload, content_type)
+        resolution = classify_link(original_url, final_url)
+        evidence_text = extracted.text
+        title_hint = extracted.title_hint
+        result_content_type = extracted.content_type
+        if resolution.kind is LinkKind.GITHUB_REPOSITORY and resolution.github_repo:
+            project_evidence = _read_github_project_evidence(
+                resolution.github_repo,
+                fallback=extracted.text,
+            )
+            evidence_text = project_evidence.text
+            title_hint = project_evidence.title_hint or title_hint
+            result_content_type = "github"
+        if resolution.kind in {LinkKind.GITHUB_REPOSITORY, LinkKind.WEBSITE}:
+            evidence_text = evidence_text[:LINK_EVIDENCE_MAX_CHARS]
+        return LinkReadResult(
+            resolution=resolution,
+            text=evidence_text,
+            content_type=result_content_type,
+            title_hint=title_hint,
+        )
+
+
+_default_link_reader = _DefaultLinkReader()
+
+
+@dataclass(frozen=True, slots=True)
+class _GithubProjectEvidence:
+    text: str
+    title_hint: str | None
+
+
+def _read_github_project_evidence(
+    repository: str,
+    *,
+    fallback: str,
+) -> _GithubProjectEvidence:
+    api_url = f"https://api.github.com/repos/{repository}"
+    try:
+        payload, content_type, _ = _fetch_link(api_url)
+        if content_type != "application/json":
+            return _GithubProjectEvidence(fallback, None)
+        metadata = json.loads(_decode_text(payload))
+        if not isinstance(metadata, dict):
+            return _GithubProjectEvidence(fallback, None)
+    except (RetryableProcessingError, json.JSONDecodeError):
+        return _GithubProjectEvidence(fallback, None)
+
+    full_name = metadata.get("full_name")
+    description = metadata.get("description")
+    language = metadata.get("language")
+    default_branch = metadata.get("default_branch") or "main"
+    parts = [
+        f"项目：{full_name}" if isinstance(full_name, str) and full_name.strip() else f"项目：{repository}",
+        f"用途：{description.strip()}" if isinstance(description, str) and description.strip() else "用途：暂无项目描述",
+        f"主要语言：{language.strip()}" if isinstance(language, str) and language.strip() else "主要语言：未提供",
+    ]
+
+    if isinstance(default_branch, str) and default_branch.strip():
+        readme_url = (
+            f"https://raw.githubusercontent.com/{repository}/"
+            f"{default_branch.strip()}/README.md"
+        )
+        try:
+            readme_payload, readme_type, _ = _fetch_link(readme_url)
+            if readme_type.startswith("text/"):
+                parts.append("README：\n" + _decode_text(readme_payload))
+        except RetryableProcessingError:
+            pass
+
+    return _GithubProjectEvidence(
+        "\n".join(parts),
+        full_name.strip() if isinstance(full_name, str) and full_name.strip() else repository,
+    )
 
 
 def _extract_attachment(
@@ -299,8 +412,9 @@ def _extract_html_bytes(payload: bytes) -> ExtractedContent:
     parser = _VisibleHtmlParser()
     parser.feed(_decode_text(payload))
     parser.close()
+    evidence = [value for value in (parser.description, parser.text) if value]
     return _ensure_text(
-        text=parser.text,
+        text="\n".join(evidence),
         content_type="html",
         title_hint=parser.title,
         cleanup_paths=(),
@@ -422,6 +536,7 @@ def _ensure_text(
     content_type: str,
     title_hint: str | None,
     cleanup_paths: tuple[Path, ...],
+    link_kind: LinkKind | None = None,
 ) -> ExtractedContent:
     normalized = normalize_text(text)
     if not normalized:
@@ -431,6 +546,7 @@ def _ensure_text(
         content_type=content_type,
         title_hint=title_hint.strip() or None if isinstance(title_hint, str) else None,
         cleanup_paths=cleanup_paths,
+        link_kind=link_kind,
     )
 
 
@@ -440,6 +556,7 @@ def _with_cleanup(result: ExtractedContent, path: Path) -> ExtractedContent:
         content_type=result.content_type,
         title_hint=result.title_hint,
         cleanup_paths=result.cleanup_paths + (path,),
+        link_kind=result.link_kind,
     )
 
 

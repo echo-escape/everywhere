@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from .domain import AnalysisResult, AttachmentRef, KnowledgeRecord, OcrProcessingResult
+from .link_routing import LinkReadResult
 
 if TYPE_CHECKING:
     from .public_site import PublicSourceRecord
@@ -59,6 +60,14 @@ class AttachmentDownloader(Protocol):
         self, record_id: str, ref: AttachmentRef, destination: Path
     ) -> Path:
         """Write the attachment to ``destination`` and return that path."""
+
+
+@runtime_checkable
+class LinkReader(Protocol):
+    """Read finite evidence from a resolved public link."""
+
+    def read(self, original_url: str) -> LinkReadResult:
+        """Return source routing metadata and bounded analysis evidence."""
 
 
 @runtime_checkable

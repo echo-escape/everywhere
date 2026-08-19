@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Literal
 
+from .link_routing import LinkKind
+
 
 FULL_TEXT_LIMIT = 1500
 
@@ -29,7 +31,13 @@ def decide_retention(
     content_type: str,
     text: str,
     body_text: str | None = None,
+    link_kind: LinkKind | None = None,
 ) -> RetentionDecision:
+    if input_kind == "link" and link_kind in {
+        LinkKind.GITHUB_REPOSITORY,
+        LinkKind.WEBSITE,
+    }:
+        return RetentionDecision(ContentMode.SUMMARY_ONLY, None, False)
     if input_kind == "attachment" and content_type != "image":
         return RetentionDecision(ContentMode.SUMMARY_ONLY, None, False)
     if len(text) <= FULL_TEXT_LIMIT:

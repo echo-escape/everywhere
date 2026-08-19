@@ -1,4 +1,5 @@
 from knowledge_worker.retention import ContentMode, RetentionDecision, decide_retention
+from knowledge_worker.link_routing import LinkKind
 
 
 def test_text_retention_is_full_text_below_limit() -> None:
@@ -53,3 +54,25 @@ def test_image_retention_uses_raw_ocr_length_but_keeps_reconstructed_text() -> N
 
     assert short == RetentionDecision(ContentMode.FULL_TEXT, "原始 OCR 文本", False)
     assert long == RetentionDecision(ContentMode.SUMMARY_ONLY, None, False)
+
+
+def test_github_link_evidence_is_never_retained_as_body_text() -> None:
+    decision = decide_retention(
+        input_kind="link",
+        content_type="github",
+        text="用途：构建智能体应用",
+        link_kind=LinkKind.GITHUB_REPOSITORY,
+    )
+
+    assert decision == RetentionDecision(ContentMode.SUMMARY_ONLY, None, False)
+
+
+def test_website_link_evidence_is_never_retained_as_body_text() -> None:
+    decision = decide_retention(
+        input_kind="link",
+        content_type="html",
+        text="网站介绍：提供开发者工具",
+        link_kind=LinkKind.WEBSITE,
+    )
+
+    assert decision == RetentionDecision(ContentMode.SUMMARY_ONLY, None, False)
