@@ -52,7 +52,9 @@ class ModelClient(Protocol):
 class AttachmentDownloader(Protocol):
     """Download an attachment reference into a caller-provided local path."""
 
-    def download_attachment(self, ref: AttachmentRef, destination: Path) -> Path:
+    def download_attachment(
+        self, record_id: str, ref: AttachmentRef, destination: Path
+    ) -> Path:
         """Write the attachment to ``destination`` and return that path."""
 
 

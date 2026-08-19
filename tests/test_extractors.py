@@ -75,6 +75,32 @@ def test_attachment_downloads_to_temp_dir_and_extracts_plain_text(tmp_path):
     assert downloaded_path.exists()
 
 
+def test_attachment_with_file_token_prefers_authenticated_downloader(tmp_path):
+    calls = []
+
+    class Downloader:
+        def download_attachment(self, record_id, attachment, destination):
+            calls.append((record_id, attachment, destination))
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_text("downloaded through Base", encoding="utf-8")
+            return destination
+
+    attachment = AttachmentRef(
+        name="sample.txt",
+        download_url="https://stale.example/public-url.txt",
+        file_token="base-file-token",
+    )
+    result = extract_input(
+        SelectedInput(kind="attachment", value=attachment),
+        temp_dir=tmp_path,
+        attachment_downloader=Downloader(),
+        attachment_record_id="rec_1",
+    )
+
+    assert result.text == "downloaded through Base"
+    assert calls and calls[0][0] == "rec_1" and calls[0][1] == attachment
+
+
 def test_unsupported_attachment_becomes_needs_input_without_echoing_source_text(tmp_path):
     binary_path = tmp_path / "sample.bin"
     binary_path.write_bytes(b"secret-bytes")

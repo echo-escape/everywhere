@@ -121,10 +121,10 @@ class FailingArchive:
 class FakeAttachmentDownloader:
     def __init__(self, *, error: Exception | None = None) -> None:
         self.error = error
-        self.calls: list[tuple[AttachmentRef, Path]] = []
+        self.calls: list[tuple[str, AttachmentRef, Path]] = []
 
-    def download_attachment(self, attachment: AttachmentRef, destination: Path) -> Path:
-        self.calls.append((attachment, destination))
+    def download_attachment(self, record_id: str, attachment: AttachmentRef, destination: Path) -> Path:
+        self.calls.append((record_id, attachment, destination))
         if self.error is not None:
             raise self.error
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -137,7 +137,7 @@ class SymlinkDestinationDownloader:
         self.source = source
         self.calls: list[Path] = []
 
-    def download_attachment(self, attachment: AttachmentRef, destination: Path) -> Path:
+    def download_attachment(self, record_id: str, attachment: AttachmentRef, destination: Path) -> Path:
         del attachment
         self.calls.append(destination)
         destination.parent.mkdir(parents=True, exist_ok=True)
@@ -149,8 +149,8 @@ class OutsidePathDownloader:
     def __init__(self, outside_path: Path) -> None:
         self.outside_path = outside_path
 
-    def download_attachment(self, attachment: AttachmentRef, destination: Path) -> Path:
-        del attachment, destination
+    def download_attachment(self, record_id: str, attachment: AttachmentRef, destination: Path) -> Path:
+        del record_id, attachment, destination
         self.outside_path.write_text("private source", encoding="utf-8")
         return self.outside_path
 
@@ -981,15 +981,16 @@ def test_token_only_attachment_uses_injected_downloader_without_archiving(
     )
 
     assert outcome.status is Status.COMPLETED
-    assert downloader.calls[0][0] == attachment
-    assert downloader.calls[0][1].parent == Path(worker_config.temp_dir) / "rec_1"
+    assert downloader.calls[0][0] == "rec_1"
+    assert downloader.calls[0][1] == attachment
+    assert downloader.calls[0][2].parent == Path(worker_config.temp_dir) / "rec_1"
     assert outcome.record.summary_zh == "总结"
     assert outcome.record.body_text is None
     assert outcome.record.content_mode is ContentMode.SUMMARY_ONLY
     assert outcome.record.file_drive_url is None
     assert outcome.record.attachment == attachment
     assert archive.calls == []
-    assert not downloader.calls[0][1].exists()
+    assert not downloader.calls[0][2].exists()
 
 
 def test_attachment_download_failure_is_bounded_and_saved_as_retry(

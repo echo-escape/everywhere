@@ -309,16 +309,18 @@ Worker 适配器内部将映射执行以下命令形态：
 
 1. **获取待处理列表**：
    ```bash
-   lark-cli api GET /open-apis/bitable/v1/apps/{app_id}/tables/{table_id}/records --params '{"page_size": 20}'
+   lark-cli base +record-list --base-token {app_id} --table-id {table_id} --format json --limit 20 --as user
    ```
 2. **更新/抢占记录 (CAS Lock & Update)**：
    ```bash
-   lark-cli api PUT /open-apis/bitable/v1/apps/{app_id}/tables/{table_id}/records/{record_id} --data '{"fields": {"状态": "Processing", "运行 ID": "run_xxx", "锁定时间": 1771111111000}}'
+   lark-cli base +record-upsert --base-token {app_id} --table-id {table_id} --record-id {record_id} --json '{"状态":["Processing"],"运行 ID":"run_xxx","锁定时间":"2026-08-19 10:00"}' --format json --as user
    ```
 3. **下载 Base 附件**：
    ```bash
-   lark-cli api GET /open-apis/drive/v1/medias/{file_token}/download
+   lark-cli base +record-download-attachment --base-token {app_id} --table-id {table_id} --record-id {record_id} --file-token {file_token} --output .tmp/attachment.bin --overwrite --format json --as user
    ```
+
+`附件` 必须通过 `+record-download-attachment` 下载；不要把 Base 的 `file_token` 拼成云盘 URL，也不要使用通用 Drive media 下载接口。记录更新时省略 `附件` 字段，保留 Base 中原有附件。
 
 ---
 
@@ -553,7 +555,7 @@ set -a; source .env; set +a
 
 ### 7.3 `lark-cli` 报错 `lark-cli command failed`？
 - **原因**：`LARK_APP_TOKEN` 或 `LARK_APP_ID` 配置错误，或者 `lark-cli` 本地登录态过期。
-- **解决**：检查 `.env` 中的凭据配置，并在终端独立运行 `lark-cli api GET /open-apis/bitable/v1/apps/YOUR_APP_ID/tables/YOUR_TABLE_ID/records` 验证通道联通性。
+- **解决**：检查 `.env` 中的凭据配置，并用 `lark-cli base +record-list --base-token YOUR_APP_ID --table-id YOUR_TABLE_ID --format json --as user` 验证通道联通性。
 
 ### 7.4 公开站发布失败？
 

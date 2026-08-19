@@ -76,13 +76,7 @@ def test_serialize_record_writes_and_clears_v12_managed_fields() -> None:
     assert fields["文件云盘链接"] is None
     assert fields["内容保留模式"] == ["summary_only"]
     assert fields["公开展示"] is True
-    assert fields["附件"] == [
-        {
-            "name": "report.pdf",
-            "url": "https://files.example/report.pdf",
-            "file_token": "base-attachment-token",
-        }
-    ]
+    assert "附件" not in fields
 
 
 def test_parse_record_maps_base_millisecond_timestamps() -> None:
@@ -127,7 +121,6 @@ def test_parse_record_maps_attachment_fields_to_attachment_ref() -> None:
     record = parse_record(
         {"record_id": "rec_multi", "fields": {"附件": attachments}}
     )
-    fields = _serialize_record_fields(record)
     single_record = parse_record(
         {"record_id": "rec_single", "fields": {"附件": attachments[0]}}
     )
@@ -143,7 +136,7 @@ def test_parse_record_maps_attachment_fields_to_attachment_ref() -> None:
         for item in attachments
     )
     assert record.attachment == record.attachments[0]
-    assert fields["附件"] == attachments
+    assert "附件" not in _serialize_record_fields(record)
     assert single_record.attachments == (record.attachments[0],)
     assert single_record.attachment == record.attachments[0]
 
@@ -196,9 +189,8 @@ def test_list_pending_uses_limit_and_parses_records() -> None:
     assert calls == [
         (
             [
-                "api",
-                "GET",
-                "/open-apis/bitable/v1/apps/app_id/tables/tbl/records",
+                "base", "+record-list", "--base-token", "app_id", "--table-id", "tbl",
+                "--format", "json", "--limit", "2", "--offset", "0", "--as", "user",
             ],
             {"LARK_APP_TOKEN": app_token},
         )
@@ -239,13 +231,13 @@ def test_list_pending_follows_page_tokens_until_it_finds_eligible_records() -> N
     )
 
     assert [record.id for record in repo.list_pending(limit=1)] == ["pending"]
-    assert payloads == [{"page_size": 1}, {"page_size": 1, "page_token": "next-page"}]
+    assert payloads == [None, None]
 
 
 def test_list_due_records_includes_processing_snapshots_for_stale_lock_recovery() -> None:
     def runner(args: list[str], env: dict[str, str], payload: dict[str, object] | None):
         del env, payload
-        assert args[1] == "GET"
+        assert args[1] == "+record-list"
         return {
             "items": [
                 {
@@ -337,7 +329,7 @@ def test_claim_updates_processing_fields() -> None:
 
     def runner(args: list[str], env: dict[str, str], payload: dict[str, object] | None):
         calls.append((args, payload))
-        if args[1] == "GET":
+        if args[1] == "+record-get":
             return {"record": {"record_id": "rec_1", "fields": {"状态": "Pending"}}}
         return {
             "record": {
@@ -363,26 +355,16 @@ def test_claim_updates_processing_fields() -> None:
     assert claimed is not None
     assert calls == [
         (
-            [
-                "api",
-                "GET",
-                "/open-apis/bitable/v1/apps/app_id/tables/tbl/records/rec_1",
-            ],
+            ["base", "+record-get", "--base-token", "app_id", "--table-id", "tbl",
+             "--record-id", "rec_1", "--format", "json", "--as", "user"],
             None,
         ),
         (
-            [
-                "api",
-                "PUT",
-                "/open-apis/bitable/v1/apps/app_id/tables/tbl/records/rec_1",
-            ],
-            {
-                "fields": {
-                    "状态": "Processing",
-                    "运行 ID": "run_1",
-                    "锁定时间": 1786968000000,
-                }
-            },
+            ["base", "+record-upsert", "--base-token", "app_id", "--table-id", "tbl",
+             "--record-id", "rec_1", "--json",
+             '{"状态":["Processing"],"运行 ID":"run_1","锁定时间":"2026-08-17 12:00"}',
+             "--format", "json", "--as", "user"],
+            None,
         )
     ]
 
@@ -420,11 +402,8 @@ def test_claim_refuses_active_processing_lock_without_patching() -> None:
     assert claimed is None
     assert calls == [
         (
-            [
-                "api",
-                "GET",
-                "/open-apis/bitable/v1/apps/app_id/tables/tbl/records/rec_1",
-            ],
+            ["base", "+record-get", "--base-token", "app_id", "--table-id", "tbl",
+             "--record-id", "rec_1", "--format", "json", "--as", "user"],
             None,
         )
     ]
@@ -435,7 +414,7 @@ def test_claim_refuses_patch_result_that_does_not_return_requested_run_id() -> N
 
     def runner(args: list[str], env: dict[str, str], payload: dict[str, object] | None):
         calls.append((args, payload))
-        if args[1] == "GET":
+        if args[1] == "+record-get":
             return {"record": {"record_id": "rec_1", "fields": {"状态": "Pending"}}}
         return {
             "record": {
@@ -459,7 +438,7 @@ def test_claim_refuses_patch_result_that_does_not_return_requested_run_id() -> N
     )
 
     assert claimed is None
-    assert [call[0][1] for call in calls] == ["GET", "PUT"]
+    assert [call[0][1] for call in calls] == ["+record-get", "+record-upsert"]
 
 
 def test_update_passes_fields_as_json_payload() -> None:
@@ -480,12 +459,11 @@ def test_update_passes_fields_as_json_payload() -> None:
 
     assert calls == [
         (
-            [
-                "api",
-                "PUT",
-                "/open-apis/bitable/v1/apps/app_id/tables/tbl/records/rec_1",
-            ],
-            {"fields": {"状态": "Processing", "运行 ID": "run_1"}},
+            ["base", "+record-upsert", "--base-token", "app_id", "--table-id", "tbl",
+             "--record-id", "rec_1", "--json",
+             '{"状态":["Processing"],"运行 ID":"run_1"}',
+             "--format", "json", "--as", "user"],
+            None,
         )
     ]
 
@@ -520,56 +498,16 @@ def test_save_record_emits_cleared_analysis_fields_as_nulls_and_empty_lists() ->
 
     assert calls == [
         (
-            [
-                "api",
-                "PUT",
-                "/open-apis/bitable/v1/apps/app_id/tables/tbl/records/rec_1",
-            ],
-            {
-                "fields": {
-                    "状态": "Failed",
-                    "正文": None,
-                    "文件云盘链接": None,
-                    "内容保留模式": None,
-                    "重试次数": 0,
-                    "运行 ID": None,
-                    "下次重试时间": None,
-                    "锁定时间": None,
-                    "错误信息": None,
-                    "中文摘要": None,
-                    "关键观点": None,
-                    "主题标签": None,
-                    "待办/后续研究": None,
-                    "局限性说明": None,
-                    "分析时间": None,
-                    "分析结构版本": None,
-                }
-            },
+            ["base", "+record-upsert", "--base-token", "app_id", "--table-id", "tbl",
+             "--record-id", "rec_1", "--json",
+             '{"状态":["Failed"],"正文":null,"文件云盘链接":null,"内容保留模式":null,"重试次数":0,"运行 ID":null,"错误信息":null,"下次重试时间":null,"锁定时间":null,"分析时间":null,"分析结构版本":null,"中文摘要":null,"局限性说明":null,"关键观点":null,"主题标签":null,"待办/后续研究":null}',
+             "--format", "json", "--as", "user"],
+            None,
         )
     ]
 
 
-def test_download_attachment_writes_bytes_to_destination(tmp_path: Path) -> None:
-    def runner(args: list[str], env: dict[str, str], payload: dict[str, object] | None):
-        return {"content": "aGVsbG8="}
-
-    repo = LarkCliRepository(
-        app_id="app_id",
-        app_token="secret-app-token",
-        table_id="tbl",
-        runner=runner,
-    )
-    destination = tmp_path / "downloaded.txt"
-
-    repo.download_attachment(
-        AttachmentRef(name="downloaded.txt", file_token="file_tok_1"),
-        destination,
-    )
-
-    assert destination.read_bytes() == b"hello"
-
-
-def test_download_attachment_accepts_cli_metadata_after_binary_output(
+def test_download_attachment_uses_official_base_command_and_writes_file(
     tmp_path: Path,
 ) -> None:
     calls: list[list[str]] = []
@@ -580,11 +518,7 @@ def test_download_attachment_accepts_cli_metadata_after_binary_output(
         output = Path(args[args.index("--output") + 1])
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_bytes(b"hello")
-        return {
-            "content_type": "text/plain",
-            "saved_path": str(output),
-            "size_bytes": 5,
-        }
+        return {}
 
     repo = LarkCliRepository(
         app_id="app_id",
@@ -595,149 +529,76 @@ def test_download_attachment_accepts_cli_metadata_after_binary_output(
     destination = tmp_path / "downloaded.txt"
 
     returned = repo.download_attachment(
-        AttachmentRef(name="downloaded.txt", file_token="opaque-token"),
-        destination,
+        "rec_1", AttachmentRef(name="downloaded.txt", file_token="opaque-token"), destination
     )
 
     assert returned == destination
     assert destination.read_bytes() == b"hello"
     assert calls[0] == [
-        "api",
-        "GET",
-        "/open-apis/drive/v1/medias/opaque-token/download",
-        "--as",
-        "user",
+        "base",
+        "+record-download-attachment",
+        "--base-token",
+        "app_id",
+        "--table-id",
+        "tbl",
+        "--record-id",
+        "rec_1",
+        "--file-token",
+        "opaque-token",
         "--output",
         str(destination),
+        "--overwrite",
+        "--as",
+        "user",
         "--format",
         "json",
     ]
 
 
-def test_download_attachment_metadata_mismatch_cleans_requested_output(
-    tmp_path: Path,
-) -> None:
-    destination = tmp_path / "downloaded.txt"
-    wrong_path = tmp_path / "other.txt"
+def test_get_uses_typed_base_record_command() -> None:
+    calls: list[list[str]] = []
 
     def runner(args: list[str], env: dict[str, str], payload: dict[str, object] | None):
         del env, payload
-        output = Path(args[args.index("--output") + 1])
-        output.write_bytes(b"hello")
+        calls.append(args)
         return {
-            "content_type": "text/plain",
-            "saved_path": str(wrong_path),
-            "size_bytes": 5,
+            "data": {
+                "fields": ["状态", "内容保留模式"],
+                "record_id_list": ["rec_1"],
+                "data": [["Pending", ["summary_only"]]],
+            }
         }
 
-    repo = LarkCliRepository(
-        app_id="app_id",
-        app_token="secret-app-token",
-        table_id="tbl",
-        runner=runner,
-    )
+    repo = LarkCliRepository(app_id="base", app_token="secret", table_id="tbl", runner=runner)
 
-    with pytest.raises(RetryableProcessingError, match="requested file"):
-        repo.download_attachment(
-            AttachmentRef(name="downloaded.txt", file_token="opaque-token"),
-            destination,
-        )
+    record = repo.get("rec_1")
 
-    assert not destination.exists()
+    assert record is not None and record.status is Status.PENDING
+    assert record.content_mode is ContentMode.SUMMARY_ONLY
+    assert calls == [[
+        "base", "+record-get", "--base-token", "base", "--table-id", "tbl",
+        "--record-id", "rec_1", "--format", "json", "--as", "user",
+    ]]
 
 
-def test_download_attachment_metadata_mismatch_cleans_verified_saved_path(
-    tmp_path: Path,
-) -> None:
-    destination = tmp_path / "requested.txt"
-    saved_path = tmp_path / "cli-saved.txt"
-
-    def runner(args: list[str], env: dict[str, str], payload: dict[str, object] | None):
-        del args, env, payload
-        saved_path.write_bytes(b"hello")
-        return {
-            "content_type": "text/plain",
-            "saved_path": str(saved_path),
-            "size_bytes": 5,
-        }
-
-    repo = LarkCliRepository(
-        app_id="app_id",
-        app_token="secret-app-token",
-        table_id="tbl",
-        runner=runner,
-    )
-
-    with pytest.raises(RetryableProcessingError, match="local file"):
-        repo.download_attachment(
-            AttachmentRef(name="requested.txt", file_token="opaque-token"),
-            destination,
-        )
-
-    assert not saved_path.exists()
-
-
-def test_download_attachment_metadata_mismatch_does_not_delete_external_saved_path(
-    tmp_path: Path,
-) -> None:
-    destination = tmp_path / "requested" / "requested.txt"
-    external_path = tmp_path / "external" / "cli-saved.txt"
-
-    def runner(args: list[str], env: dict[str, str], payload: dict[str, object] | None):
-        del args, env, payload
-        external_path.parent.mkdir(parents=True, exist_ok=True)
-        external_path.write_bytes(b"hello")
-        return {
-            "content_type": "text/plain",
-            "saved_path": str(external_path),
-            "size_bytes": 5,
-        }
-
-    repo = LarkCliRepository(
-        app_id="app_id",
-        app_token="secret-app-token",
-        table_id="tbl",
-        runner=runner,
-    )
-
-    with pytest.raises(RetryableProcessingError, match="local file"):
-        repo.download_attachment(
-            AttachmentRef(name="requested.txt", file_token="opaque-token"),
-            destination,
-        )
-
-    assert external_path.exists()
-
-
-def test_download_attachment_size_mismatch_cleans_requested_file(
-    tmp_path: Path,
-) -> None:
-    destination = tmp_path / "requested.txt"
+def test_update_uses_typed_record_upsert_without_attachment_field() -> None:
+    calls: list[list[str]] = []
 
     def runner(args: list[str], env: dict[str, str], payload: dict[str, object] | None):
         del env, payload
-        output = Path(args[args.index("--output") + 1])
-        output.write_bytes(b"hello")
-        return {
-            "content_type": "text/plain",
-            "saved_path": str(output),
-            "size_bytes": 99,
-        }
+        calls.append(args)
+        return {"record": {"record_id": "rec_1", "fields": {"状态": ["Processing"]}}}
 
-    repo = LarkCliRepository(
-        app_id="app_id",
-        app_token="secret-app-token",
-        table_id="tbl",
-        runner=runner,
-    )
+    repo = LarkCliRepository(app_id="base", app_token="secret", table_id="tbl", runner=runner)
 
-    with pytest.raises(RetryableProcessingError, match="requested file"):
-        repo.download_attachment(
-            AttachmentRef(name="requested.txt", file_token="opaque-token"),
-            destination,
-        )
+    record = repo.update("rec_1", {"状态": "Processing", "附件": [{"file_token": "do-not-write"}]})
 
-    assert not destination.exists()
+    assert record is not None and record.status is Status.PROCESSING
+    assert calls == [[
+        "base", "+record-upsert", "--base-token", "base", "--table-id", "tbl",
+        "--record-id", "rec_1", "--json", '{"状态":["Processing"]}',
+        "--format", "json", "--as", "user",
+    ]]
 
 
 @pytest.mark.parametrize(

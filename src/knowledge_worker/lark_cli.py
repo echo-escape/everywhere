@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import json
 import os
 import subprocess
@@ -10,7 +9,6 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 from .domain import AttachmentRef, KnowledgeRecord, Status, is_due
 from .errors import PermanentProcessingError, RetryableProcessingError
@@ -56,11 +54,6 @@ _MISSING_OR_INVALID_SOURCE_HINTS = (
     "file not found",
     "404",
 )
-
-_RECORD_LIST_PATH = "/open-apis/bitable/v1/apps/{app_id}/tables/{table_id}/records"
-_RECORD_PATH = "/open-apis/bitable/v1/apps/{app_id}/tables/{table_id}/records/{record_id}"
-_ATTACHMENT_DOWNLOAD_PATH = "/open-apis/drive/v1/medias/{file_token}/download"
-
 
 class _CliInvocationError(RuntimeError):
     """Raised when the lark-cli command exits unsuccessfully."""
@@ -252,28 +245,31 @@ class LarkCliRepository:
         allowed_statuses = {Status.PENDING, Status.RETRY_WAITING}
         if include_processing:
             allowed_statuses.add(Status.PROCESSING)
-        path = _RECORD_LIST_PATH.format(app_id=self._app_id, table_id=self._table_id)
         records: list[KnowledgeRecord] = []
-        page_token: str | None = None
-        seen_page_tokens: set[str] = set()
+        offset = 0
+        seen_offsets: set[int] = set()
 
-        while len(records) < limit:
-            payload: dict[str, object] = {"page_size": limit}
-            if page_token is not None:
-                payload["page_token"] = page_token
-            response = self._invoke("GET", path, payload=payload)
-            for item in _extract_items(response):
-                record = parse_record(item)
+        while len(records) < limit and offset not in seen_offsets:
+            seen_offsets.add(offset)
+            response = self._invoke_typed_base(
+                "+record-list",
+                "--format", "json",
+                "--limit", str(limit),
+                "--offset", str(offset),
+                "--as", "user",
+            )
+            page_records = _extract_public_record_items(response)
+            for item in page_records:
+                record = parse_record(_normalize_typed_record_item(item))
                 if record.status in allowed_statuses:
                     records.append(record)
-
-            next_token = _extract_page_token(response)
-            if not next_token or next_token in seen_page_tokens:
-                break
-            seen_page_tokens.add(next_token)
             if not _has_more_pages(response):
                 break
-            page_token = next_token
+            if not page_records:
+                raise RetryableProcessingError(
+                    "lark-cli record response has_more without records"
+                )
+            offset += len(page_records)
 
         return records[:limit]
 
@@ -296,67 +292,70 @@ class LarkCliRepository:
         return claimed
 
     def get(self, record_id: str) -> KnowledgeRecord | None:
-        response = self._invoke(
-            "GET",
-            _RECORD_PATH.format(
-                app_id=self._app_id,
-                table_id=self._table_id,
-                record_id=record_id,
-            ),
+        response = self._invoke_typed_base(
+            "+record-get",
+            "--record-id", record_id,
+            "--format", "json",
+            "--as", "user",
         )
-        record = _extract_record(response)
-        return parse_record(record) if record is not None else None
+        items = _extract_typed_record_items(response)
+        return parse_record(_normalize_typed_record_item(items[0])) if items else None
 
     def update(
         self, record_id: str, fields: Mapping[str, object]
     ) -> KnowledgeRecord | None:
-        response = self._invoke(
-            "PUT",
-            _RECORD_PATH.format(
-                app_id=self._app_id,
-                table_id=self._table_id,
-                record_id=record_id,
-            ),
-            payload={"fields": dict(fields)},
+        typed_fields = _serialize_typed_update_fields(fields)
+        response = self._invoke_typed_base(
+            "+record-upsert",
+            "--record-id", record_id,
+            "--json", json.dumps(typed_fields, ensure_ascii=False, separators=(",", ":")),
+            "--format", "json",
+            "--as", "user",
         )
-        record = _extract_record(response)
-        return parse_record(record) if record is not None else None
+        items = _extract_typed_record_items(response)
+        return parse_record(_normalize_typed_record_item(items[0])) if items else None
 
-    def download_attachment(self, ref: AttachmentRef, destination: Path) -> Path:
-        request_path = _attachment_request_path(ref)
+    def download_attachment(
+        self, record_id: str, ref: AttachmentRef, destination: Path
+    ) -> Path:
+        file_token = _clean_text(ref.file_token)
+        if not file_token:
+            raise PermanentProcessingError(
+                "attachment reference is missing a Base file token"
+            )
         args = [
-            "api",
-            "GET",
-            request_path,
-            "--as",
-            "user",
+            "base",
+            "+record-download-attachment",
+            "--base-token",
+            self._app_id,
+            "--table-id",
+            self._table_id,
+            "--record-id",
+            record_id,
+            "--file-token",
+            file_token,
             "--output",
             str(destination),
+            "--overwrite",
+            "--as",
+            "user",
             "--format",
             "json",
         ]
         try:
             destination.parent.mkdir(parents=True, exist_ok=True)
             response = self._runner(args, {"LARK_APP_TOKEN": self._app_token}, None)
-            return _materialize_attachment_download(response, destination)
+            del response
+            if not destination.is_file():
+                raise RetryableProcessingError(
+                    "lark-cli attachment download did not create a local file"
+                )
+            return destination
         except (PermanentProcessingError, RetryableProcessingError):
             destination.unlink(missing_ok=True)
             raise
         except Exception as exc:
             destination.unlink(missing_ok=True)
-            raise self._classify_cli_failure(exc) from None
-
-    def _invoke(
-        self,
-        method: str,
-        path: str,
-        *,
-        payload: Mapping[str, object] | None = None,
-    ) -> object:
-        args, env, runner_payload = self._build_command(method, path, payload=payload)
-        try:
-            return self._runner(args, env, runner_payload)
-        except Exception as exc:
             raise self._classify_cli_failure(exc) from None
 
     def _invoke_typed_base(self, operation: str, *arguments: str) -> object:
@@ -374,34 +373,11 @@ class LarkCliRepository:
         except Exception as exc:
             raise self._classify_cli_failure(exc) from None
 
-    def _build_command(
-        self,
-        method: str,
-        path: str,
-        *,
-        payload: Mapping[str, object] | None = None,
-    ) -> tuple[list[str], dict[str, str], dict[str, object] | None]:
-        runner_payload = dict(payload) if payload is not None else None
-        return ["api", method, path], {"LARK_APP_TOKEN": self._app_token}, runner_payload
-
     def _classify_cli_failure(self, exc: Exception) -> Exception:
         message = str(exc).casefold()
         if any(hint in message for hint in _MISSING_OR_INVALID_SOURCE_HINTS):
             return PermanentProcessingError("lark-cli reported a missing or invalid source")
         return RetryableProcessingError("lark-cli command failed")
-
-
-def _extract_items(response: object) -> list[Mapping[str, Any]]:
-    if isinstance(response, Mapping):
-        if isinstance(response.get("items"), list):
-            return [item for item in response["items"] if isinstance(item, Mapping)]
-        data = response.get("data")
-        if isinstance(data, Mapping):
-            if isinstance(data.get("items"), list):
-                return [item for item in data["items"] if isinstance(item, Mapping)]
-            if isinstance(data.get("records"), list):
-                return [item for item in data["records"] if isinstance(item, Mapping)]
-    return []
 
 
 def _extract_field_names(response: object) -> list[str]:
@@ -478,6 +454,32 @@ def _extract_public_record_items(response: object) -> list[Mapping[str, Any]]:
     )
 
 
+def _extract_typed_record_items(response: object) -> list[Mapping[str, Any]]:
+    """Decode one typed record response, including the CLI's raw matrix form."""
+    if isinstance(response, Mapping):
+        record = response.get("record")
+        if isinstance(record, Mapping):
+            return [record]
+        data = response.get("data")
+        if isinstance(data, Mapping):
+            record = data.get("record")
+            if isinstance(record, Mapping):
+                return [record]
+    return _extract_public_record_items(response)
+
+
+def _normalize_typed_record_item(item: Mapping[str, Any]) -> Mapping[str, Any]:
+    fields = item.get("fields")
+    if not isinstance(fields, Mapping):
+        return item
+    normalized = dict(fields)
+    for field_name in (_FIELD_STATUS, _FIELD_CONTENT_MODE):
+        value = normalized.get(field_name)
+        if isinstance(value, list) and len(value) == 1:
+            normalized[field_name] = value[0]
+    return {**item, "fields": normalized}
+
+
 def _normalize_public_record_fields(fields: Mapping[str, Any]) -> dict[str, Any]:
     normalized = {
         field_name: fields[field_name]
@@ -529,120 +531,6 @@ def _has_more_pages(response: object) -> bool:
     return _extract_page_token(response) is not None
 
 
-def _extract_record(response: object) -> Mapping[str, Any] | None:
-    if not isinstance(response, Mapping):
-        return None
-    record = response.get("record")
-    if isinstance(record, Mapping):
-        return record
-    data = response.get("data")
-    if isinstance(data, Mapping) and isinstance(data.get("record"), Mapping):
-        return data["record"]
-    return None
-
-
-def _extract_attachment_content(response: object) -> bytes:
-    if not isinstance(response, Mapping):
-        raise RetryableProcessingError("lark-cli attachment download returned no payload")
-    candidate: object = response.get("content")
-    if candidate is None:
-        data = response.get("data")
-        if isinstance(data, Mapping):
-            candidate = data.get("content")
-    if isinstance(candidate, str):
-        try:
-            return base64.b64decode(candidate, validate=True)
-        except ValueError as exc:
-            raise RetryableProcessingError(
-                "lark-cli attachment download returned invalid content"
-            ) from exc
-    raise RetryableProcessingError("lark-cli attachment download returned no content")
-
-
-def _materialize_attachment_download(response: object, destination: Path) -> Path:
-    metadata = _attachment_download_metadata(response)
-    if metadata is not None:
-        content_type = metadata.get("content_type")
-        saved_path = metadata.get("saved_path")
-        size_bytes = metadata.get("size_bytes")
-        if (
-            not isinstance(content_type, str)
-            or not content_type.strip()
-            or not isinstance(saved_path, str)
-            or not saved_path.strip()
-            or isinstance(size_bytes, bool)
-            or not isinstance(size_bytes, int)
-            or size_bytes < 0
-        ):
-            raise RetryableProcessingError(
-                "lark-cli attachment download returned invalid metadata"
-            )
-        try:
-            destination_matches = Path(saved_path).resolve() == destination.resolve()
-            actual_size = destination.stat().st_size
-        except OSError as exc:
-            _cleanup_verified_saved_path(saved_path, destination)
-            raise RetryableProcessingError(
-                "lark-cli attachment download did not create a local file"
-            ) from exc
-        if not destination_matches or actual_size != size_bytes:
-            _cleanup_verified_saved_path(saved_path, destination)
-            raise RetryableProcessingError(
-                "lark-cli attachment download did not create the requested file"
-            )
-        return destination
-
-    content = _extract_attachment_content(response)
-    try:
-        destination.write_bytes(content)
-    except OSError as exc:
-        raise RetryableProcessingError(
-            "lark-cli attachment download could not save the local file"
-        ) from exc
-    return destination
-
-
-def _attachment_download_metadata(response: object) -> Mapping[str, object] | None:
-    if not isinstance(response, Mapping):
-        return None
-    if all(key in response for key in ("content_type", "saved_path", "size_bytes")):
-        return response
-    data = response.get("data")
-    if isinstance(data, Mapping) and all(
-        key in data for key in ("content_type", "saved_path", "size_bytes")
-    ):
-        return data
-    return None
-
-
-def _cleanup_verified_saved_path(saved_path: str, destination: Path) -> None:
-    """Remove only a verified regular file below the requested temp directory."""
-    candidate = Path(saved_path)
-    try:
-        if candidate.is_symlink() or not candidate.is_file():
-            return
-        candidate.resolve().relative_to(destination.parent.resolve())
-    except (OSError, ValueError):
-        return
-    try:
-        candidate.unlink()
-    except OSError:
-        return
-
-
-def _attachment_request_path(ref: AttachmentRef) -> str:
-    file_token = _clean_text(ref.file_token)
-    if file_token:
-        return _ATTACHMENT_DOWNLOAD_PATH.format(file_token=file_token)
-    download_url = _clean_text(ref.download_url)
-    if download_url:
-        parts = urlsplit(download_url)
-        if parts.scheme and parts.netloc:
-            return parts.path + (f"?{parts.query}" if parts.query else "")
-        return download_url
-    raise PermanentProcessingError("attachment reference is missing a download handle")
-
-
 def _serialize_record_fields(record: KnowledgeRecord) -> dict[str, object]:
     fields: dict[str, object] = {_FIELD_STATUS: str(record.status)}
     scalar_fields = (
@@ -689,17 +577,30 @@ def _serialize_record_fields(record: KnowledgeRecord) -> dict[str, object]:
     fields[_FIELD_KEY_POINTS] = "\n".join(record.key_points_zh) if record.key_points_zh else None
     fields[_FIELD_TOPIC_TAGS] = "\n".join(record.topic_tags_zh) if record.topic_tags_zh else None
     fields[_FIELD_FOLLOW_UP] = "\n".join(record.follow_up_items_zh) if record.follow_up_items_zh else None
-    attachment_refs = record.attachments or (
-        (record.attachment,) if record.attachment is not None else ()
-    )
-    serialized_attachments = [
-        _serialize_attachment(attachment)
-        for attachment in attachment_refs
-        if attachment.is_valid()
-    ]
-    if serialized_attachments:
-        fields[_FIELD_ATTACHMENT] = serialized_attachments
     return fields
+
+
+def _serialize_typed_update_fields(fields: Mapping[str, object]) -> dict[str, object]:
+    """Convert domain fields to typed Base CellValues without touching attachments."""
+    typed: dict[str, object] = {}
+    datetime_fields = {
+        _FIELD_CAPTURED_AT,
+        _FIELD_RETRY_AFTER,
+        _FIELD_LOCK_TIME,
+        _FIELD_ANALYZED_AT,
+    }
+    for field_name, value in fields.items():
+        if field_name == _FIELD_ATTACHMENT:
+            continue
+        if field_name == _FIELD_STATUS and isinstance(value, str):
+            typed[field_name] = [value]
+        elif field_name in datetime_fields and isinstance(value, (int, float)):
+            typed[field_name] = datetime.fromtimestamp(value / 1000, tz=UTC).strftime(
+                "%Y-%m-%d %H:%M"
+            )
+        else:
+            typed[field_name] = value
+    return typed
 
 
 def _claim_snapshot_matches(
@@ -714,21 +615,6 @@ def _claim_snapshot_matches(
         and current.retry_after == expected.retry_after
         and current.retry_count == expected.retry_count
     )
-
-
-def _serialize_attachment(ref: AttachmentRef) -> dict[str, object]:
-    payload: dict[str, object] = {}
-    if ref.name is not None:
-        payload["name"] = ref.name
-    if ref.download_url is not None:
-        payload["url"] = ref.download_url
-    if ref.content_type is not None:
-        payload["type"] = ref.content_type
-    if ref.file_token is not None:
-        payload["file_token"] = ref.file_token
-    if ref.size is not None:
-        payload["size"] = ref.size
-    return payload
 
 
 def _parse_attachment_item(item: object) -> AttachmentRef | None:

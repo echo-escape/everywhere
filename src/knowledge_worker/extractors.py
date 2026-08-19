@@ -126,6 +126,7 @@ def extract_input(
     *,
     temp_dir: str | Path,
     attachment_downloader: AttachmentDownloader | None = None,
+    attachment_record_id: str | None = None,
 ) -> ExtractedContent:
     """Extract normalized text and lightweight metadata from one selected input."""
     working_dir = Path(temp_dir)
@@ -152,6 +153,7 @@ def extract_input(
             selected_input.value,
             working_dir,
             attachment_downloader=attachment_downloader,
+            attachment_record_id=attachment_record_id,
         )
 
     raise NeedsInputError("selected input kind is unsupported")
@@ -182,8 +184,10 @@ def _extract_attachment(
     working_dir: Path,
     *,
     attachment_downloader: AttachmentDownloader | None = None,
+    attachment_record_id: str | None = None,
 ) -> ExtractedContent:
     download_url = (attachment.download_url or "").strip()
+    use_authenticated_downloader = bool(attachment.file_token and attachment_downloader)
     if not download_url and attachment_downloader is None:
         raise NeedsInputError("attachment is missing a download URL")
 
@@ -193,7 +197,15 @@ def _extract_attachment(
     if suffix not in supported_suffixes:
         raise NeedsInputError(f"unsupported attachment type: {suffix or 'unknown'}")
 
-    if download_url:
+    if use_authenticated_downloader:
+        local_path = _download_with_adapter(
+            attachment,
+            working_dir,
+            filename,
+            attachment_downloader,
+            attachment_record_id,
+        )
+    elif download_url:
         local_path = _download_attachment(download_url, working_dir, filename)
     else:
         local_path = _download_with_adapter(
@@ -201,6 +213,7 @@ def _extract_attachment(
             working_dir,
             filename,
             attachment_downloader,
+            attachment_record_id,
         )
     try:
         if suffix in _TEXT_SUFFIXES:
@@ -248,13 +261,18 @@ def _download_with_adapter(
     working_dir: Path,
     filename: str,
     attachment_downloader: AttachmentDownloader | None,
+    record_id: str | None,
 ) -> Path:
     if attachment_downloader is None:
         raise NeedsInputError("attachment is missing a download URL")
     destination = _unique_path(working_dir / filename)
     try:
         working_dir.mkdir(parents=True, exist_ok=True)
-        downloaded = attachment_downloader.download_attachment(attachment, destination)
+        if record_id is None:
+            raise NeedsInputError("attachment record id is missing")
+        downloaded = attachment_downloader.download_attachment(
+            record_id, attachment, destination
+        )
         local_path = Path(downloaded)
         if (
             local_path != destination

@@ -111,6 +111,7 @@ def process_record(
                 selected_input,
                 temp_dir=temp_dir,
                 attachment_downloader=attachment_downloader,
+                attachment_record_id=record.id,
             )
         cleanup_paths = extracted.cleanup_paths
         normalized_text = normalize_text(extracted.text)
