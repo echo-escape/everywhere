@@ -37,6 +37,19 @@ def test_parse_record_maps_base_fields_without_exposing_full_text() -> None:
     assert record.captured_at == datetime(2026, 8, 17, 10, 0, tzinfo=UTC)
 
 
+def test_parse_record_normalizes_lark_markdown_hyperlink_to_url() -> None:
+    record = parse_record(
+        {
+            "record_id": "rec_link",
+            "fields": {
+                "原始链接": "[Example article](https://example.com/article?id=1)",
+            },
+        }
+    )
+
+    assert record.original_link == "https://example.com/article?id=1"
+
+
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [(None, None), (False, False), (True, True)],

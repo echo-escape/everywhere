@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
@@ -53,6 +54,11 @@ _MISSING_OR_INVALID_SOURCE_HINTS = (
     "invalid attachment",
     "file not found",
     "404",
+)
+
+_MARKDOWN_HTTP_LINK = re.compile(
+    r"^\[[^\]]*\]\((https?://[^\s)]+)\)$",
+    re.IGNORECASE,
 )
 
 class _CliInvocationError(RuntimeError):
@@ -121,7 +127,7 @@ def parse_record(payload: Mapping[str, Any]) -> KnowledgeRecord:
     return KnowledgeRecord(
         id=record_id,
         title=_clean_text(fields.get(_FIELD_TITLE)),
-        original_link=_clean_text(fields.get(_FIELD_LINK)),
+        original_link=_parse_link(fields.get(_FIELD_LINK)),
         attachment=attachments[0] if attachments else None,
         attachments=attachments,
         text_excerpt=_clean_text(fields.get(_FIELD_EXCERPT)),
@@ -748,3 +754,11 @@ def _clean_text(value: object) -> str | None:
         return None
     cleaned = value.strip()
     return cleaned or None
+
+
+def _parse_link(value: object) -> str | None:
+    link = _clean_text(value)
+    if link is None:
+        return None
+    match = _MARKDOWN_HTTP_LINK.fullmatch(link)
+    return match.group(1) if match is not None else link
