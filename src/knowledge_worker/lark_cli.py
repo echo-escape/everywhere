@@ -312,6 +312,8 @@ class LarkCliRepository:
             "--format", "json",
             "--as", "user",
         )
+        if _is_typed_update_summary(response):
+            return self.get(record_id)
         items = _extract_typed_record_items(response)
         return parse_record(_normalize_typed_record_item(items[0])) if items else None
 
@@ -466,6 +468,13 @@ def _extract_typed_record_items(response: object) -> list[Mapping[str, Any]]:
             if isinstance(record, Mapping):
                 return [record]
     return _extract_public_record_items(response)
+
+
+def _is_typed_update_summary(response: object) -> bool:
+    if not isinstance(response, Mapping):
+        return False
+    data = response.get("data")
+    return isinstance(data, Mapping) and data.get("updated") is True
 
 
 def _normalize_typed_record_item(item: Mapping[str, Any]) -> Mapping[str, Any]:

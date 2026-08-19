@@ -6,10 +6,46 @@ import pytest
 
 from knowledge_worker.domain import AttachmentRef, SelectedInput
 from knowledge_worker.errors import NeedsInputError, PermanentProcessingError, RetryableProcessingError
-from knowledge_worker.extractors import extract_input
+from knowledge_worker.extractors import _extract_image_ocr, extract_input
 
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
+
+
+def test_image_ocr_uses_chinese_and_english_languages_by_default(tmp_path, monkeypatch):
+    image_path = tmp_path / "sample.png"
+    image_path.write_bytes(b"image")
+    calls = []
+
+    class FakeImage:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+    fake_pil = types.SimpleNamespace(
+        Image=types.SimpleNamespace(open=lambda path: FakeImage())
+    )
+
+    def image_to_string(image, *, lang, config=""):
+        del image
+        calls.append((lang, config))
+        return "中文 OCR"
+
+    monkeypatch.setitem(sys.modules, "PIL", fake_pil)
+    monkeypatch.setitem(
+        sys.modules,
+        "pytesseract",
+        types.SimpleNamespace(image_to_string=image_to_string),
+    )
+    monkeypatch.setattr("knowledge_worker.extractors.which", lambda name: "/usr/bin/tesseract")
+    monkeypatch.delenv("TESSERACT_LANG", raising=False)
+
+    result = _extract_image_ocr(image_path)
+
+    assert result.text == "中文 OCR"
+    assert calls and calls[0][0] == "chi_sim+eng"
 
 
 def test_excerpt_extractor_returns_normalized_text_and_no_cleanup_paths(tmp_path):

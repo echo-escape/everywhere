@@ -601,6 +601,31 @@ def test_update_uses_typed_record_upsert_without_attachment_field() -> None:
     ]]
 
 
+def test_update_reads_back_after_typed_upsert_returns_only_update_summary() -> None:
+    calls: list[list[str]] = []
+
+    def runner(args: list[str], env: dict[str, str], payload: dict[str, object] | None):
+        del env, payload
+        calls.append(args)
+        if args[1] == "+record-upsert":
+            return {"data": {"record": {"update": {"状态": ["Processing"]}}, "updated": True}}
+        return {
+            "data": {
+                "fields": ["状态"],
+                "record_id_list": ["rec_1"],
+                "data": [["Processing"]],
+                "has_more": False,
+            }
+        }
+
+    repo = LarkCliRepository(app_id="base", app_token="secret", table_id="tbl", runner=runner)
+
+    record = repo.update("rec_1", {"状态": "Processing"})
+
+    assert record is not None and record.status is Status.PROCESSING
+    assert [call[1] for call in calls] == ["+record-upsert", "+record-get"]
+
+
 @pytest.mark.parametrize(
     ("stderr", "error_type"),
     [

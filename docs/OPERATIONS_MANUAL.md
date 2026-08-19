@@ -196,6 +196,15 @@ where = ["src"]
 - **带文档解析支持**：`uv sync --extra documents`
 - **带完整文档与 OCR 支持**：`uv sync --extra documents --extra ocr`
 
+图片 OCR 还需要 Tesseract 的语言数据。中文图片至少准备 `eng.traineddata` 和 `chi_sim.traineddata`，并在 `.env` 中设置：
+
+```dotenv
+TESSDATA_PREFIX=/home/escape/.local/share/tessdata
+TESSERACT_LANG=chi_sim+eng
+```
+
+可用语言检查：`TESSDATA_PREFIX=/home/escape/.local/share/tessdata tesseract --list-langs`。如果输出中没有 `chi_sim` 或 `eng`，OCR 会在解析阶段失败。
+
 ---
 
 ### 3.3 Systemd 后台服务配置 (`systemd/knowledge-worker.service.example`)

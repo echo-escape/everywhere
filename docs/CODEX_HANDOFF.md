@@ -1,8 +1,16 @@
 # Codex Handoff
 
-更新时间：2026-08-18
+更新时间：2026-08-19
 
 工作目录：`/home/escape/Code/everywhere`
+
+## V1.2 Base 附件与真实 OCR/AI 验收（2026-08-19）
+
+当前规范分支为 `codex/v1.2-content-retention`，最新提交已将 Base 记录读写和附件下载统一到 typed `lark-cli base` 命令：附件使用 `+record-download-attachment`，记录使用 `+record-list`、`+record-get`、`+record-upsert`。普通记录更新会省略 `附件` 字段，避免把附件错误当作普通 CellValue 回写。
+
+真实记录 `recvsDghPUn3sE` 已完成一次受控端到端运行：附件下载、中文 OCR、DeepSeek 分析和 Base 写回均成功，运行摘要为 `completed=1`、`failed=0`；读回状态为 `Completed`，附件仍保留，摘要、3 个关键观点、5 个主题标签和 3 个后续项存在。
+
+此前完整流程未通的根因是运行时依赖不完整：默认 `uv run` 未安装项目 `ocr` extra，系统 Tesseract 也只有 `afr/osd`，缺少 `eng` 与 `chi_sim` traineddata。当前用户环境已准备 `~/.local/share/tessdata/eng.traineddata`、`chi_sim.traineddata`，并使用 `TESSDATA_PREFIX` 与 `TESSERACT_LANG=chi_sim+eng`；后续运行需先 `uv sync --all-extras` 并加载这两个环境变量。
 
 ## 当前状态
 

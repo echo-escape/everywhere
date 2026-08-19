@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import Path
@@ -388,7 +389,22 @@ def _extract_image_ocr(path: Path) -> ExtractedContent:
 
     try:
         with Image.open(path) as image:
-            text = pytesseract.image_to_string(image)
+            language = os.getenv("TESSERACT_LANG", "chi_sim+eng").strip() or "chi_sim+eng"
+            tessdata_prefix = os.getenv("TESSDATA_PREFIX", "").strip()
+            if not tessdata_prefix:
+                user_tessdata = Path.home() / ".local" / "share" / "tessdata"
+                languages = [item.strip() for item in language.split("+") if item.strip()]
+                if languages and all(
+                    (user_tessdata / f"{item}.traineddata").is_file()
+                    for item in languages
+                ):
+                    tessdata_prefix = str(user_tessdata)
+            config = (
+                f'--tessdata-dir "{tessdata_prefix}"'
+                if tessdata_prefix
+                else ""
+            )
+            text = pytesseract.image_to_string(image, lang=language, config=config)
     except Exception as exc:
         raise _parser_failure("image OCR", exc) from exc
 
