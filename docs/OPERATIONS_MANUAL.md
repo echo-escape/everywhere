@@ -413,11 +413,8 @@ cp .env.example .env
 # 3. 编辑 .env，配置 LARK_* 及 DEEPSEEK_* 环境变量
 nano .env
 
-# 4. 安装基础依赖与项目
-uv sync
-
-# 5. (可选) 安装文档解析及 OCR 扩展依赖
-uv sync --extra documents --extra ocr
+# 4. 安装完整处理依赖（包含 PDF/Office/OCR）
+uv sync --all-extras
 ```
 
 ---
