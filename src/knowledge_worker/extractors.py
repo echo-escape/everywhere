@@ -10,7 +10,7 @@ from pathlib import Path
 from shutil import copyfileobj, which
 from urllib.error import URLError
 from urllib.parse import urlparse
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 from knowledge_worker.content import normalize_text
 from knowledge_worker.domain import AttachmentRef, SelectedInput
@@ -191,12 +191,26 @@ def _extract_link(link: str) -> ExtractedContent:
 
 def _fetch_link(link: str) -> tuple[bytes, str, str]:
     try:
-        with urlopen(link, timeout=30) as response:
+        request: str | Request = link
+        if link.startswith("http://") or link.startswith("https://"):
+            request = Request(
+                link,
+                headers={
+                    "User-Agent": (
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                        "AppleWebKit/537.36 (KHTML, like Gecko) "
+                        "Chrome/124.0.0.0 Safari/537.36"
+                    )
+                },
+            )
+        with urlopen(request, timeout=30) as response:
             payload = response.read()
             content_type = response.headers.get_content_type()
             geturl = getattr(response, "geturl", None)
             final_url = geturl() if callable(geturl) else link
-    except (URLError, OSError, ValueError) as exc:
+    except ValueError as exc:
+        raise NeedsInputError(f"invalid link url: {exc}") from exc
+    except (URLError, OSError) as exc:
         raise RetryableProcessingError("failed to fetch link source") from exc
     return payload, content_type, final_url
 

@@ -172,9 +172,13 @@ execFileSync(join(webRoot, 'node_modules', '.bin', 'astro'), ['build'], {
   stdio: 'inherit',
 });
 
-const defaultHomepage = readFileSync(join(dist, 'index.html'), 'utf8');
-assert.match(defaultHomepage, /Example Domain/);
-assert.match(defaultHomepage, /Knowledge Worker/);
-assert.match(defaultHomepage, /canonical/);
+const pageFiles = [join(dist, 'index.html')];
+if (existsSync(join(dist, 'page', '2', 'index.html'))) {
+  pageFiles.push(join(dist, 'page', '2', 'index.html'));
+}
+const defaultPages = pageFiles.map((file) => readFileSync(file, 'utf8')).join('\n');
+assert.match(defaultPages, /Example Domain/);
+assert.match(defaultPages, /Knowledge Worker/);
+assert.match(defaultPages, /canonical/);
 
 console.log('static site build checks passed');

@@ -82,7 +82,9 @@ def parse_analysis_response(payload: str) -> AnalysisResult:
     scalars: dict[str, str] = {}
     for field_name in _SCALAR_KEYS:
         value = parsed[field_name]
-        if not isinstance(value, str):
+        if isinstance(value, list) and all(isinstance(item, str) for item in value):
+            value = "\n".join(value)
+        elif not isinstance(value, str):
             raise RetryableProcessingError(f"analysis field {field_name} must be a string")
         scalars[field_name] = value
 

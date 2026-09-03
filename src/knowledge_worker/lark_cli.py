@@ -331,7 +331,15 @@ class LarkCliRepository:
             "--as", "user",
         )
         if _is_typed_update_summary(response):
-            return self.get(record_id)
+            refreshed = self.get(record_id)
+            expected_run_id = fields.get(_FIELD_RUN_ID)
+            if refreshed is not None and expected_run_id and refreshed.run_id != expected_run_id:
+                for _ in range(3):
+                    self._sleeper(0.5)
+                    refreshed = self.get(record_id)
+                    if refreshed is not None and refreshed.run_id == expected_run_id:
+                        break
+            return refreshed
         items = _extract_typed_record_items(response)
         return parse_record(_normalize_typed_record_item(items[0])) if items else None
 

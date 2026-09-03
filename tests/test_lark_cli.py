@@ -531,6 +531,38 @@ def test_update_passes_fields_as_json_payload() -> None:
     ]
 
 
+def test_update_retries_get_when_summary_has_replication_delay() -> None:
+    get_count = 0
+    sleeps: list[float] = []
+
+    def runner(args: list[str], env: dict[str, str], payload: dict[str, object] | None):
+        nonlocal get_count
+        if args[1] == "+record-upsert":
+            return {"data": {"updated": True, "record": {"update": {"运行 ID": "run_1"}}}}
+        if args[1] == "+record-get":
+            get_count += 1
+            if get_count == 1:
+                return {"record": {"record_id": "rec_1", "fields": {"状态": "Pending", "运行 ID": "run_old"}}}
+            return {"record": {"record_id": "rec_1", "fields": {"状态": "Processing", "运行 ID": "run_1"}}}
+        raise AssertionError(f"unexpected command: {args}")
+
+    repo = LarkCliRepository(
+        app_id="app_id",
+        app_token="secret-app-token",
+        table_id="tbl",
+        runner=runner,
+        sleeper=sleeps.append,
+    )
+
+    updated = repo.update("rec_1", {"状态": "Processing", "运行 ID": "run_1"})
+
+    assert updated is not None
+    assert updated.run_id == "run_1"
+    assert get_count == 2
+    assert sleeps == [0.5]
+
+
+
 def test_save_record_emits_cleared_analysis_fields_as_nulls_and_empty_lists() -> None:
     calls: list[tuple[list[str], dict[str, object] | None]] = []
 
